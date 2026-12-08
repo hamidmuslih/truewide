@@ -72,11 +72,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--auto") {
             for s in states where !s.fixed && s.analysis.needsFix { enable(s) }
         }
-        registerStopHotKey()
+        registerHotKeys()
         // --split N starts split screen at launch; --split-test N checks geometry for 20 s without capture.
         let args = CommandLine.arguments
         for flag in ["--split", "--split-test"] {
-            if let i = args.firstIndex(of: flag), i + 1 < args.count, let n = Int(args[i + 1]), (2...5).contains(n),
+            if let i = args.firstIndex(of: flag), i + 1 < args.count, let n = Int(args[i + 1]), (2...3).contains(n),
                let s = states.first, let id = Modes.displayID(for: s.original) {
                 startSplit(n, on: id, requireCapture: flag == "--split")
                 if flag == "--split-test" {
@@ -119,18 +119,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func registerStopHotKey() {
-        // Control-Option-Command-U turns the split off, in case the menu is hard to reach.
+    private func registerHotKeys() {
+        // Control-Option-Command-U turns the split off; Control-Option-Command-1/2/3 puts the
+        // pointer on that screen's "Share Entire Screen" button while the macOS share picker is open.
         var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
-            NotificationCenter.default.post(name: Notification.Name("UWFStopSplit"), object: nil)
+        InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
+            var hk = EventHotKeyID()
+            GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
+                              nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
+            NotificationCenter.default.post(name: Notification.Name("UWFHotKey"), object: nil, userInfo: ["id": Int(hk.id)])
             return noErr
         }, 1, &spec, nil, nil)
-        var ref: EventHotKeyRef?
-        RegisterEventHotKey(UInt32(kVK_ANSI_U), UInt32(controlKey | optionKey | cmdKey),
-                            EventHotKeyID(signature: OSType(0x55574658), id: 1), GetApplicationEventTarget(), 0, &ref)
-        NotificationCenter.default.addObserver(forName: Notification.Name("UWFStopSplit"), object: nil, queue: .main) { [weak self] _ in
-            self?.split.stop()
+        let mods = UInt32(controlKey | optionKey | cmdKey)
+        for (id, key) in [(0, kVK_ANSI_U), (1, kVK_ANSI_1), (2, kVK_ANSI_2), (3, kVK_ANSI_3)] {
+            var ref: EventHotKeyRef?
+            RegisterEventHotKey(UInt32(key), mods, EventHotKeyID(signature: OSType(0x55574658), id: UInt32(id)),
+                                GetApplicationEventTarget(), 0, &ref)
+        }
+        NotificationCenter.default.addObserver(forName: Notification.Name("UWFHotKey"), object: nil, queue: .main) { [weak self] note in
+            guard let id = note.userInfo?["id"] as? Int else { return }
+            if id == 0 { self?.split.stop() } else { self?.split.movePointer(toScreen: id) }
         }
     }
 
@@ -213,11 +221,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let id = Modes.displayID(for: s.original) {
                 let sm = NSMenu()
                 sm.addItem(ClosureItem("Off", checked: !split.isActive) { [weak self] in self?.split.stop() })
-                for n in 2...5 {
+                for n in 2...3 {
                     sm.addItem(ClosureItem("\(n) Screens", checked: split.count == n) { [weak self] in self?.startSplit(n, on: id) })
                 }
                 sm.addItem(.separator())
                 sm.addItem(info("Turn off anytime: ⌃⌥⌘U"))
+                sm.addItem(info("While sharing: ⌃⌥⌘1 / 2 / 3, then click"))
                 let item = NSMenuItem(title: "Split Screen (Experimental)", action: nil, keyEquivalent: "")
                 item.submenu = sm
                 menu.addItem(item)

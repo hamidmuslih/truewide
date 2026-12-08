@@ -26,7 +26,9 @@ private final class Pane: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func show(frame: NSRect) {
         let w = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
-        w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.mainMenuWindow)) + 2)
+        // Topmost, so system overlays drawn on the parked desktop (such as the screen-sharing
+        // picker highlight) do not cover the panes.
+        w.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.maximumWindow)))
         w.isOpaque = true
         w.backgroundColor = .black
         w.hasShadow = false
@@ -81,7 +83,7 @@ private final class Pane: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 }
 
-/// Experimental: splits one physical monitor into N virtual displays shown side by side on it.
+/// Experimental: splits one physical monitor into 2 or 3 virtual displays shown side by side on it.
 /// Each virtual display is a real display to macOS (own menu bar, Spaces, full screen, shareable).
 /// The picture you see is a live capture, so it lags slightly behind a normal screen.
 final class VirtualSplit {
@@ -253,6 +255,16 @@ final class VirtualSplit {
         guard a.origin == slot else { return }
         let y = park.midY < a.midY ? a.minY + 1 : a.maxY - 2
         CGWarpMouseCursorPosition(CGPoint(x: min(max(loc.x, a.minX + 1), b.maxX - 2), y: y))
+        CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
+    /// Moves the pointer onto virtual screen `n` (1-based), at the spot where the macOS share
+    /// picker puts its "Share Entire Screen" button: the top-right corner of each display.
+    /// The picker's layer hides the panes, so this is how a screen is picked while it is open.
+    func movePointer(toScreen n: Int) {
+        guard isActive, n >= 1, n <= panes.count else { return }
+        let b = CGDisplayBounds(panes[n - 1].display.displayID)
+        CGWarpMouseCursorPosition(CGPoint(x: b.maxX - 95, y: b.minY + 26))
         CGAssociateMouseAndMouseCursorPosition(1)
     }
 
