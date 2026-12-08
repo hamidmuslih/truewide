@@ -27,16 +27,34 @@ Nothing is written to the monitor. Unplugging the cable, restarting, or running 
 - Xcode Command Line Tools (`xcode-select --install`) for `clang`.
 - Python 3 for the patch script.
 
-## Quick start (Tiansu TS3449-U5LW)
+## The app (recommended)
 
 ```bash
 git clone <this repo> && cd ultrawide-edid-fix
+make install-app
+```
+
+This builds **Ultrawide Fix**, a menu bar app, and copies it to `/Applications`. Click its icon (three columns) in the menu bar:
+
+- **Fix This Display** detects a monitor that reports TV formats or the wrong shape, builds the corrected EDID itself and applies it. No Python or Terminal needed.
+- **Resolution** and **Refresh Rate** list the modes System Settings hides.
+- **Open at Login** keeps the fix applied after restarts. The app also re-applies it after wake and reconnects.
+
+A fix is tied to the exact EDID it was made from. Other inputs and picture-by-picture modes of the same monitor report a different EDID, so they're left alone.
+
+The app is ad-hoc signed when you build it yourself, so macOS opens it without a Gatekeeper prompt on the Mac that built it.
+
+## Command-line tool
+
+The same fix is available without the app, as a CLI plus a LaunchAgent. Don't run both at once.
+
+```bash
 make install EDID=profiles/tiansu-ts3449-u5lw/patched.bin
 ```
 
-Then pick 5120×1440 in System Settings → Displays.
+Unlike the app, the CLI matches displays by vendor and product ID only, so turn it off before using picture-by-picture.
 
-## Other monitors
+### Other monitors
 
 ```bash
 make
@@ -52,7 +70,7 @@ Set `--size-mm` to your panel's real width and height. For a 49" 32:9 panel that
 
 If your monitor works, please add a folder under `profiles/` with `original.bin`, `patched.bin` and the command you used.
 
-## Commands
+### Commands
 
 | Command | What it does |
 |---|---|
@@ -69,6 +87,8 @@ make uninstall
 ```
 
 This removes the LaunchAgent and the installed files, and clears the override.
+
+For the app: untick **Fix This Display**, quit it, and delete `/Applications/UltrawideFix.app`.
 
 ## Caveats
 

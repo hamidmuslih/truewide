@@ -1,0 +1,233 @@
+import AppKit
+import ServiceManagement
+
+final class ClosureItem: NSMenuItem {
+    private var handler: (() -> Void)?
+    convenience init(_ title: String, checked: Bool = false, _ handler: @escaping () -> Void) {
+        self.init(title: title, action: #selector(fire), keyEquivalent: "")
+        self.target = self
+        self.handler = handler
+        self.state = checked ? .on : .off
+    }
+    @objc private func fire() { handler?() }
+}
+
+func info(_ title: String) -> NSMenuItem {
+    let i = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+    i.isEnabled = false
+    return i
+}
+
+/// Fixes the user turned on, keyed by the SHA-256 of the monitor's ORIGINAL EDID.
+/// Matching on the full EDID (not just vendor/product) keeps other inputs and
+/// picture-by-picture modes of the same monitor untouched.
+struct FixStore {
+    struct Fix { let original: Data; let patched: Data }
+    private let key = "fixes"
+
+    var fixes: [String: Fix] {
+        let raw = UserDefaults.standard.dictionary(forKey: key) as? [String: [String: Data]] ?? [:]
+        return raw.compactMapValues { d in
+            guard let o = d["original"], let p = d["patched"] else { return nil }
+            return Fix(original: o, patched: p)
+        }
+    }
+    func fix(forPatched edid: Data) -> Fix? { fixes.values.first { $0.patched == edid } }
+    func add(original: Data, patched: Data) {
+        var raw = UserDefaults.standard.dictionary(forKey: key) ?? [:]
+        raw[EDIDTool.sha(original)] = ["original": original, "patched": patched]
+        UserDefaults.standard.set(raw, forKey: key)
+    }
+    func remove(original: Data) {
+        var raw = UserDefaults.standard.dictionary(forKey: key) ?? [:]
+        raw.removeValue(forKey: EDIDTool.sha(original))
+        UserDefaults.standard.set(raw, forKey: key)
+    }
+}
+
+struct DisplayState {
+    let service: CFTypeRef
+    let original: Data
+    let analysis: EDIDTool.Analysis   // of the original EDID
+    let fixed: Bool
+}
+
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    private let store = FixStore()
+    private var states: [DisplayState] = []
+    private var pending: DispatchWorkItem?
+    private var timer: Timer?
+    private let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/UltrawideFix.log")
+
+    func applicationDidFinishLaunching(_ note: Notification) {
+        statusItem.button?.image = NSImage(systemSymbolName: "rectangle.split.3x1", accessibilityDescription: "Ultrawide Fix")
+        let menu = NSMenu()
+        menu.delegate = self
+        statusItem.menu = menu
+
+        sync()
+        if CommandLine.arguments.contains("--auto") {
+            for s in states where !s.fixed && s.analysis.needsFix { enable(s) }
+        }
+
+        CGDisplayRegisterReconfigurationCallback({ _, flags, ctx in
+            guard flags.contains(.addFlag) || flags.contains(.enabledFlag) || flags.contains(.setModeFlag), let ctx else { return }
+            Unmanaged<AppDelegate>.fromOpaque(ctx).takeUnretainedValue().scheduleSync(after: 2)
+        }, Unmanaged.passUnretained(self).toOpaque())
+
+        let nc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
+            nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.scheduleSync(after: 3) }
+        }
+        // Fallback: a cheap EDID read; re-applies only if an enabled fix was lost.
+        timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.sync() }
+    }
+
+    private func log(_ s: String) {
+        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(s)\n"
+        if let h = try? FileHandle(forWritingTo: logURL) {
+            h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close()
+        } else {
+            try? line.write(to: logURL, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private func scheduleSync(after delay: Double) {
+        pending?.cancel()
+        let w = DispatchWorkItem { [weak self] in self?.sync() }
+        pending = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: w)
+    }
+
+    /// Reads every external display and re-applies enabled fixes that are missing.
+    private func sync() {
+        var out: [DisplayState] = []
+        for d in AVService.externals() {
+            if let f = store.fix(forPatched: d.edid) {
+                out.append(DisplayState(service: d.service, original: f.original, analysis: EDIDTool.analyze(f.original), fixed: true))
+            } else if let f = store.fixes[EDIDTool.sha(d.edid)] {
+                let ok = AVService.apply(f.patched, to: d.service)
+                log("\(EDIDTool.name(d.edid)): re-applied fix \(ok ? "ok" : "FAILED")")
+                out.append(DisplayState(service: d.service, original: f.original, analysis: EDIDTool.analyze(f.original), fixed: ok))
+            } else {
+                out.append(DisplayState(service: d.service, original: d.edid, analysis: EDIDTool.analyze(d.edid), fixed: false))
+            }
+        }
+        states = out
+    }
+
+    private func enable(_ s: DisplayState) {
+        guard let patched = s.analysis.patched else { return }
+        store.add(original: s.original, patched: patched)
+        let ok = AVService.apply(patched, to: s.service)
+        log("\(s.analysis.name): fix enabled, apply \(ok ? "ok" : "FAILED")")
+        scheduleSync(after: 3)
+    }
+
+    private func disable(_ s: DisplayState) {
+        store.remove(original: s.original)
+        let ok = AVService.reset(s.service)
+        log("\(s.analysis.name): fix disabled, reset \(ok ? "ok" : "FAILED")")
+        scheduleSync(after: 3)
+    }
+
+    // MARK: Menu
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        sync()
+        menu.removeAllItems()
+
+        if !AVService.available {
+            menu.addItem(info("Not supported on this Mac (Apple silicon only)"))
+        } else if states.isEmpty {
+            menu.addItem(info("No external display connected"))
+        }
+
+        for s in states {
+            let a = s.analysis
+            let header = NSMenuItem(title: a.name, action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            header.attributedTitle = NSAttributedString(string: a.name, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
+            menu.addItem(header)
+
+            if s.fixed {
+                menu.addItem(info("Fix active: seen as a monitor"))
+            } else if a.needsFix {
+                var why: [String] = []
+                if !a.tvVICs.isEmpty { why.append("reports TV formats") }
+                if a.correctedMm != nil { why.append("reports the wrong shape") }
+                menu.addItem(info("Needs fix: " + why.joined(separator: ", ")))
+            } else {
+                menu.addItem(info("No fix needed"))
+            }
+            if let n = a.native { menu.addItem(info("Native: \(n.w) × \(n.h)")) }
+
+            if s.fixed || a.needsFix {
+                menu.addItem(ClosureItem("Fix This Display", checked: s.fixed) { [weak self] in
+                    s.fixed ? self?.disable(s) : self?.enable(s)
+                })
+            }
+            addModeMenus(to: menu, edid: s.original, native: a.native)
+            menu.addItem(.separator())
+        }
+
+        let login = SMAppService.mainApp
+        menu.addItem(ClosureItem("Open at Login", checked: login.status == .enabled) { [weak self] in
+            do {
+                if login.status == .enabled { try login.unregister() } else { try login.register() }
+            } catch {
+                self?.log("login item: \(error.localizedDescription)")
+            }
+        })
+        menu.addItem(ClosureItem("Show Log") { [logURL] in NSWorkspace.shared.open(logURL) })
+        menu.addItem(.separator())
+        menu.addItem(ClosureItem("Quit Ultrawide Fix") { NSApp.terminate(nil) })
+    }
+
+    private func addModeMenus(to menu: NSMenu, edid: Data, native: (w: Int, h: Int)?) {
+        guard let id = Modes.displayID(for: edid), let current = CGDisplayCopyDisplayMode(id) else { return }
+        let modes = Modes.all(id)
+        let curKey = Modes.key(current), curHz = Modes.hz(current)
+        let keys = Array(Set(modes.map(Modes.key))).filter { $0.w >= 1280 }
+            .sorted { ($0.w, $0.pw) > ($1.w, $1.pw) }
+
+        // Resolutions with the panel's own shape first; the rest under "Other".
+        let aspect = native.map { Double($0.w) / Double($0.h) }
+        func matches(_ k: Modes.Key) -> Bool {
+            guard let aspect else { return true }
+            return abs(Double(k.w) / Double(k.h) / aspect - 1) < 0.03
+        }
+        let res = NSMenu(), other = NSMenu()
+        for k in keys {
+            let item = ClosureItem(k.title, checked: k == curKey) { Modes.set(id, key: k, hz: nil) }
+            (matches(k) ? res : other).addItem(item)
+        }
+        if other.items.count > 0 {
+            if res.items.count > 0 { res.addItem(.separator()) }
+            let o = NSMenuItem(title: "Other", action: nil, keyEquivalent: "")
+            o.submenu = other
+            res.addItem(o)
+        }
+        let resItem = NSMenuItem(title: "Resolution: \(curKey.title)", action: nil, keyEquivalent: "")
+        resItem.submenu = res
+        menu.addItem(resItem)
+
+        let rates = Array(Set(modes.filter { Modes.key($0) == curKey }.map(Modes.hz))).sorted(by: >)
+        if rates.count > 1 {
+            let hzMenu = NSMenu()
+            for r in rates {
+                hzMenu.addItem(ClosureItem("\(r) Hz", checked: r == curHz) { Modes.set(id, key: curKey, hz: r) })
+            }
+            let hzItem = NSMenuItem(title: "Refresh Rate: \(curHz) Hz", action: nil, keyEquivalent: "")
+            hzItem.submenu = hzMenu
+            menu.addItem(hzItem)
+        }
+    }
+}
+
+let app = NSApplication.shared
+let delegate = AppDelegate()
+app.delegate = delegate
+app.setActivationPolicy(.accessory)
+app.run()

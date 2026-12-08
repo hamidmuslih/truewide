@@ -23,6 +23,11 @@ import sys
 TV_VICS = set(range(93, 108)) | set(range(114, 128)) | set(range(193, 220))
 
 
+def vic(b):
+    """VIC from a video data block byte: 129-192 are VICs 1-64 with the native flag set."""
+    return b & 0x7F if 129 <= b <= 192 else b
+
+
 def checksum(d, start):
     d[start + 127] = (-sum(d[start:start + 127])) & 0xFF
 
@@ -44,7 +49,7 @@ def info(d):
         if d[s] == 0x02:
             for tag, blk in cta_blocks(d, s):
                 if tag == 2:
-                    print("  CTA VICs:", [v & 0x7F for v in blk[1:]])
+                    print("  CTA VICs:", [vic(v) for v in blk[1:]])
         elif d[s] == 0x70:
             print("  DisplayID extension present")
 
@@ -77,8 +82,8 @@ def main():
         body = b""
         for tag, blk in cta_blocks(d, s):
             if tag == 2 and drop:
-                keep = [v for v in blk[1:] if (v & 0x7F) not in drop and (v & 0x7F) != 0]
-                removed = [v & 0x7F for v in blk[1:] if v not in keep]
+                keep = [v for v in blk[1:] if vic(v) not in drop and vic(v) != 0]
+                removed = [vic(v) for v in blk[1:] if v not in keep]
                 if removed:
                     print("removed VICs:", removed)
                 blk = bytes([(2 << 5) | len(keep)] + keep)

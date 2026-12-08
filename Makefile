@@ -6,6 +6,22 @@ build/edidfix: src/edidfix.m
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 
+APP = build/UltrawideFix.app
+
+app: $(APP)
+
+$(APP): app/Sources/*.swift app/Info.plist
+	@mkdir -p $(APP)/Contents/MacOS
+	swiftc -O -target arm64-apple-macos13.0 -o $(APP)/Contents/MacOS/UltrawideFix app/Sources/*.swift
+	cp app/Info.plist $(APP)/Contents/Info.plist
+	codesign --force --sign - $(APP)
+	@touch $(APP)
+
+install-app: $(APP)
+	-pkill -x UltrawideFix
+	ditto $(APP) /Applications/UltrawideFix.app
+	open /Applications/UltrawideFix.app
+
 install: build/edidfix
 	./scripts/install.sh $(EDID)
 
@@ -15,4 +31,4 @@ uninstall:
 clean:
 	rm -rf build
 
-.PHONY: install uninstall clean
+.PHONY: app install-app install uninstall clean
