@@ -73,14 +73,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for s in states where !s.fixed && s.analysis.needsFix { enable(s) }
         }
         registerStopHotKey()
-        // --split N starts split screen at launch; --split-test N checks geometry for 8 s without capture.
+        // --split N starts split screen at launch; --split-test N checks geometry for 20 s without capture.
         let args = CommandLine.arguments
         for flag in ["--split", "--split-test"] {
             if let i = args.firstIndex(of: flag), i + 1 < args.count, let n = Int(args[i + 1]), (2...5).contains(n),
                let s = states.first, let id = Modes.displayID(for: s.original) {
                 startSplit(n, on: id, requireCapture: flag == "--split")
                 if flag == "--split-test" {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.split.stop() }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.split.stop() }
                 }
             }
         }

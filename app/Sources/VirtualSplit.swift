@@ -89,7 +89,12 @@ final class VirtualSplit {
 
     private var panes: [Pane] = []
     private var physical: CGDirectDisplayID = 0
-    private var originalOrigin = CGPoint.zero
+    private var slot = CGPoint.zero        // where the virtual row sits
+    private var parked = CGPoint.zero      // where the monitor's own desktop is parked
+    private var arranging = false
+    private var lastArrange = Date.distantPast
+    private var observer: NSObjectProtocol?
+    private var pendingCheck: DispatchWorkItem?
     private var monitor: Any?
     private(set) var count = 0
     var isActive: Bool { count > 0 }
@@ -111,7 +116,6 @@ final class VirtualSplit {
         }
         self.physical = physical
         let bounds = CGDisplayBounds(physical)
-        originalOrigin = bounds.origin
         let pw = CGDisplayPixelsWide(physical), ph = CGDisplayPixelsHigh(physical)
         let mm = CGDisplayScreenSize(physical)
         let hz = max(60, Int((CGDisplayCopyDisplayMode(physical)?.refreshRate ?? 60).rounded()))
@@ -139,34 +143,13 @@ final class VirtualSplit {
         count = n
         try await Task.sleep(nanoseconds: 1_200_000_000)
 
-        // Put the virtual row where the monitor was, and park the monitor's own desktop out of the way.
-        var builtinBelow = true
-        var online = [CGDirectDisplayID](repeating: 0, count: 16); var c: UInt32 = 0
-        CGGetOnlineDisplayList(16, &online, &c)
-        if let b = online.prefix(Int(c)).first(where: { CGDisplayIsBuiltin($0) != 0 }) {
-            builtinBelow = CGDisplayBounds(b).midY >= bounds.midY
-        }
-        var cfg: CGDisplayConfigRef?
-        CGBeginDisplayConfiguration(&cfg)
-        var x = Int32(bounds.minX)
-        for p in panes {
-            CGConfigureDisplayOrigin(cfg, p.display.displayID, x, Int32(bounds.minY))
-            x += Int32(p.width)
-        }
-        let parkY = builtinBelow ? Int32(bounds.minY) - Int32(bounds.height) : Int32(bounds.minY) + Int32(ph)
-        CGConfigureDisplayOrigin(cfg, physical, Int32(bounds.minX), parkY)
-        CGCompleteDisplayConfiguration(cfg, .forSession)
-        try await Task.sleep(nanoseconds: 1_200_000_000)
-
-        guard let screen = NSScreen.screens.first(where: {
-            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == physical
-        }) else { stop(); throw SplitError.notReady }
-        let scale = screen.frame.width / CGFloat(pw)
-        var offset: CGFloat = 0
-        for p in panes {
-            p.show(frame: NSRect(x: screen.frame.minX + offset * scale, y: screen.frame.minY,
-                                 width: CGFloat(p.width) * scale, height: screen.frame.height))
-            offset += CGFloat(p.width)
+        await arrange(at: bounds.origin)
+        guard physicalScreen() != nil else { stop(); throw SplitError.notReady }
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.pendingCheck?.cancel()
+            let w = DispatchWorkItem { Task { @MainActor in await self?.checkLayout() } }
+            self?.pendingCheck = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: w)
         }
 
         // Keep the pointer off the parked desktop: it sits behind the panes.
@@ -184,11 +167,90 @@ final class VirtualSplit {
         uwLog("split: \(n) screens \(widths) x \(ph) @ \(fps) fps")
     }
 
+    private func physicalScreen() -> NSScreen? {
+        NSScreen.screens.first {
+            ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == physical
+        }
+    }
+
+    /// Puts the virtual row at `slot` (the monitor's place in the arrangement) and parks the
+    /// monitor's own desktop above or below it, wherever no other display is in the way.
+    @MainActor
+    private func arrange(at slot: CGPoint) async {
+        guard let first = panes.first else { return }
+        arranging = true
+        defer { arranging = false }
+        let size = CGDisplayBounds(physical).size
+        let mine = Set(panes.map { $0.display.displayID } + [physical])
+        var online = [CGDirectDisplayID](repeating: 0, count: 16); var c: UInt32 = 0
+        CGGetOnlineDisplayList(16, &online, &c)
+        let others = online.prefix(Int(c)).filter { !mine.contains($0) }.map { CGDisplayBounds($0) }
+        let above = CGRect(x: slot.x, y: slot.y - size.height, width: size.width, height: size.height)
+        let below = CGRect(x: slot.x, y: slot.y + CGFloat(first.height), width: size.width, height: size.height)
+        let park = others.contains { $0.intersects(above) } && !others.contains { $0.intersects(below) } ? below : above
+
+        var cfg: CGDisplayConfigRef?
+        CGBeginDisplayConfiguration(&cfg)
+        var x = Int32(slot.x)
+        for p in panes {
+            CGConfigureDisplayOrigin(cfg, p.display.displayID, x, Int32(slot.y))
+            x += Int32(p.width)
+        }
+        CGConfigureDisplayOrigin(cfg, physical, Int32(park.minX), Int32(park.minY))
+        CGCompleteDisplayConfiguration(cfg, .forSession)
+        try? await Task.sleep(nanoseconds: 1_200_000_000)
+
+        self.slot = CGDisplayBounds(first.display.displayID).origin
+        self.parked = CGDisplayBounds(physical).origin
+        layoutPanes()
+    }
+
+    private func layoutPanes() {
+        guard let screen = physicalScreen() else { return }
+        let total = CGFloat(panes.reduce(0) { $0 + $1.width })
+        let scale = screen.frame.width / total
+        var offset: CGFloat = 0
+        for p in panes {
+            let f = NSRect(x: screen.frame.minX + offset * scale, y: screen.frame.minY,
+                           width: CGFloat(p.width) * scale, height: screen.frame.height)
+            if let w = p.window { w.setFrame(f, display: true); w.orderFrontRegardless() } else { p.show(frame: f) }
+            offset += CGFloat(p.width)
+        }
+    }
+
+    /// macOS or the user changed the arrangement: follow it instead of fighting it.
+    @MainActor
+    private func checkLayout() async {
+        guard isActive, !arranging, let first = panes.first else { return }
+        let cur = CGDisplayBounds(physical).origin
+        let row = CGDisplayBounds(first.display.displayID).origin
+        var contiguous = true
+        var x = row.x
+        for p in panes {
+            let b = CGDisplayBounds(p.display.displayID)
+            if b.origin.x != x || b.origin.y != row.y { contiguous = false }
+            x += b.width
+        }
+        if contiguous && cur.x - row.x == parked.x - slot.x && cur.y - row.y == parked.y - slot.y {
+            slot = row; parked = cur          // same layout, possibly shifted as a whole
+            layoutPanes()
+            return
+        }
+        guard Date().timeIntervalSince(lastArrange) > 3 else { return }
+        lastArrange = Date()
+        // If macOS moved the monitor itself, that is where the row belongs now.
+        let target = (cur == parked) ? slot : cur
+        uwLog("split: arrangement changed, moving row to \(Int(target.x)),\(Int(target.y))")
+        await arrange(at: target)
+    }
+
     private func keepPointerInRow() {
-        guard isActive, let loc = CGEvent(source: nil)?.location else { return }
+        guard isActive, !arranging, let loc = CGEvent(source: nil)?.location else { return }
         let park = CGDisplayBounds(physical)
-        guard park.contains(loc), let first = panes.first, let last = panes.last else { return }
+        // Only act while the layout is the one we set; otherwise the pointer must stay free.
+        guard park.origin == parked, park.contains(loc), let first = panes.first, let last = panes.last else { return }
         let a = CGDisplayBounds(first.display.displayID), b = CGDisplayBounds(last.display.displayID)
+        guard a.origin == slot else { return }
         let y = park.midY < a.midY ? a.minY + 1 : a.maxY - 2
         CGWarpMouseCursorPosition(CGPoint(x: min(max(loc.x, a.minX + 1), b.maxX - 2), y: y))
         CGAssociateMouseAndMouseCursorPosition(1)
@@ -197,10 +259,12 @@ final class VirtualSplit {
     func stop() {
         guard isActive else { return }
         if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
+        if let o = observer { NotificationCenter.default.removeObserver(o); observer = nil }
+        pendingCheck?.cancel()
         panes.forEach { $0.close() }
         panes = []          // releasing the virtual displays removes them
         count = 0
-        let id = physical, origin = originalOrigin
+        let id = physical, origin = slot
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
             var cfg: CGDisplayConfigRef?
             CGBeginDisplayConfiguration(&cfg)
