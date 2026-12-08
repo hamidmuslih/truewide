@@ -45,7 +45,7 @@ TrueWide needs an Apple Silicon Mac running macOS 13 or later.
 
 ### Download (easiest)
 
-1. Download `TrueWide-0.0.1-beta.zip` from the [latest release](https://github.com/hamidmuslih/truewide/releases).
+1. Download the `TrueWide` zip from the [latest release](https://github.com/hamidmuslih/truewide/releases).
 2. Unzip it and drag **TrueWide** into your **Applications** folder.
 3. Open it. Its icon, a rectangle with three columns, appears in the menu bar.
 
