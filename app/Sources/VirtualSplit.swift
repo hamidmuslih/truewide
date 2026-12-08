@@ -98,6 +98,7 @@ final class VirtualSplit {
     private var observer: NSObjectProtocol?
     private var pickerTimer: Timer?
     private var wallTimer: Timer?
+    private var strayChecks = 0
     private var pickerOpen = false
     /// Returns the 1-based screen to aim at when the share picker opens (0 = none), given the screen count.
     var defaultShareScreen: (Int) -> Int = { _ in 0 }
@@ -243,7 +244,7 @@ final class VirtualSplit {
     }
 
     private func layoutPanes() {
-        guard let screen = physicalScreen() else { return }
+        guard let screen = physicalScreen() else { stop(); return }
         let total = CGFloat(panes.reduce(0) { $0 + $1.width })
         let scale = screen.frame.width / total
         var offset: CGFloat = 0
@@ -259,6 +260,7 @@ final class VirtualSplit {
     @MainActor
     private func checkLayout() async {
         guard isActive, !arranging, let first = panes.first else { return }
+        guard isHealthy() else { twLog("split: monitor changed or went away, turning off"); stop(); return }
         let cur = CGDisplayBounds(physical).origin
         let row = CGDisplayBounds(first.display.displayID).origin
         var contiguous = true
@@ -307,7 +309,29 @@ final class VirtualSplit {
         }
     }
 
+    /// The panes must only ever sit on the monitor they were made for. If that monitor goes
+    /// away or re-connects (unplugged, EDID changed, sleep), macOS moves the panes to another
+    /// screen, where they would cover everything. Any doubt turns the split off.
+    private func isHealthy() -> Bool {
+        guard CGDisplayIsOnline(physical) != 0, CGDisplayIsActive(physical) != 0, physicalScreen() != nil else { return false }
+        for p in panes {
+            guard let w = p.window else { continue }
+            guard let n = (w.screen?.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value else {
+                strayChecks += 1
+                return strayChecks < 3
+            }
+            if n != physical { return false }
+        }
+        strayChecks = 0
+        return true
+    }
+
     private func watchPicker() {
+        if !arranging && !isHealthy() {
+            twLog("split: monitor changed or went away, turning off")
+            stop()
+            return
+        }
         let open = pickerIsOpen()
         defer { pickerOpen = open }
         guard open, !pickerOpen else { return }
@@ -334,12 +358,14 @@ final class VirtualSplit {
         pendingCheck?.cancel()
         pickerTimer?.invalidate(); pickerTimer = nil; pickerOpen = false
         wallTimer?.invalidate(); wallTimer = nil
+        panes.forEach { $0.window?.orderOut(nil) }   // off screen first, whatever happens next
         panes.forEach { $0.close() }
         panes = []          // releasing the virtual displays removes them
         count = 0
         layout = nil
         let id = physical, origin = slot
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            guard CGDisplayIsOnline(id) != 0 else { return }
             var cfg: CGDisplayConfigRef?
             CGBeginDisplayConfiguration(&cfg)
             CGConfigureDisplayOrigin(cfg, id, Int32(origin.x), Int32(origin.y))

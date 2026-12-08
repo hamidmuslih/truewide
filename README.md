@@ -1,59 +1,149 @@
-# TrueWide
+<h1 align="center">TrueWide</h1>
 
-Get the real native resolution on super-ultrawide monitors that macOS mistakes for a TV, on Apple Silicon Macs. No third-party app needed.
+<p align="center">
+  <b>Your ultrawide monitor at its true resolution on a Mac.</b><br>
+  A free, open-source menu bar app for Apple Silicon.
+</p>
 
-## The problem
+<p align="center">
+  <img alt="macOS 13+" src="https://img.shields.io/badge/macOS-13%2B-black">
+  <img alt="Apple Silicon" src="https://img.shields.io/badge/Apple%20Silicon-M1%20to%20M4-blue">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-green">
+</p>
 
-Some budget 49" 32:9 monitors (5120×1440) send an EDID that confuses macOS:
+<p align="center">
+  <img alt="The TrueWide menu with the fix active" src="docs/menu-fixed.png" width="382">
+</p>
 
-- **4K TV video formats** (CTA VICs such as 97, 117, 118) make macOS label the display a **Television**. System Settings then only offers stretched 16:9 TV resolutions like 3840×2160.
-- **A 16:9 physical size** (for example 108×61 cm instead of about 120×34 cm) makes macOS pick 2560×1440 as native. The real 5120×1440 only appears as a double-size HiDPI mode (it looks like 2560×720).
+---
 
-A different cable doesn't help: both HDMI and DisplayPort showed the same behaviour on the monitor this was built for.
+Some 49" super-ultrawide monitors (5120×1440) tell macOS they are a **TV**. macOS then offers stretched TV resolutions, hides the native one, and text looks blocky. A new cable doesn't help.
 
-## What it does
+TrueWide corrects what the monitor reports, so macOS treats it as a monitor.
 
-1. `tools/patch_edid.py` makes a corrected copy of the monitor's EDID. It removes the TV formats and sets the true physical size. The DisplayID block that holds the 5120-wide timings is left untouched.
-2. `edidfix` sends the corrected EDID to the Mac's display controller at runtime, using the same private IOKit calls as [force-edid](https://gist.github.com/danii1/99fa5f849a4d42807418259abfbf03d5) and [mac-edid-override](https://github.com/kdotc2/mac-edid-override).
-3. A LaunchAgent runs `edidfix watch`, which re-applies the override after login, wake and cable reconnects.
+| | Without TrueWide | With TrueWide |
+|---|---|---|
+| macOS sees | A television | A monitor |
+| Default resolution | 3840×2160, stretched | **5120×1440, native** |
+| 5120×1440 | Only as a double-size HiDPI mode | 1:1, full workspace |
+| Refresh rate | Up to 120 Hz | **Up to 165 Hz** |
 
-Nothing is written to the monitor. Unplugging the cable, restarting, or running `edidfix reset` brings back the original EDID.
+Tested on a Tiansu TS3449-U5LW with a MacBook Pro (M4 Pro, macOS 26).
 
-**Result on a Tiansu TS3449-U5LW with a MacBook Pro M4 Pro (macOS 26):** native 5120×1440 at 1:1, up to 165 Hz, no "Television" label, and 3840×1080 up to 165 Hz.
+## Features
 
-## Requirements
+- **One-switch fix.** TrueWide detects a monitor that reports TV formats or the wrong shape, builds a corrected EDID and applies it. No Terminal needed.
+- **Stays fixed.** The fix is re-applied after login, wake and cable reconnects.
+- **Hidden resolutions.** Pick any resolution and refresh rate, including the ones System Settings doesn't list.
+- **Split Screen (experimental).** Turn one monitor into two or three separate displays, each with its own menu bar, Spaces and full-screen mode.
+- **Share one screen in a call.** Share a single part of the monitor in Google Meet, Zoom or Teams.
+- **Safe to undo.** Nothing is written to the monitor. Switch the fix off, unplug the cable or restart, and the monitor is back to its original state.
 
-- An Apple Silicon Mac (M1 to M4). Plist overrides in `/Library/Displays/.../Overrides` are ignored on Apple Silicon, which is why this works at runtime instead.
-- Xcode Command Line Tools (`xcode-select --install`) for `clang`.
-- Python 3 for the patch script.
+## Install
 
-## The app (recommended)
+TrueWide needs an Apple Silicon Mac running macOS 13 or later.
+
+### Download (easiest)
+
+1. Download `TrueWide-0.0.1-beta.zip` from the [latest release](https://github.com/hamidmuslih/truewide/releases).
+2. Unzip it and drag **TrueWide** into your **Applications** folder.
+3. Open it. Its icon, a rectangle with three columns, appears in the menu bar.
+
+The download is not notarized by Apple, so macOS blocks it the first time. To allow it, either run:
 
 ```bash
-git clone <this repo> && cd truewide
+xattr -dr com.apple.quarantine /Applications/TrueWide.app
+```
+
+or try to open the app once, then go to **System Settings → Privacy & Security** and click **Open Anyway**.
+
+### Build from source
+
+You need the Xcode Command Line Tools (`xcode-select --install`).
+
+```bash
+git clone https://github.com/hamidmuslih/truewide.git
+cd truewide
 make install-app
 ```
 
-This builds **TrueWide**, a menu bar app, and copies it to `/Applications`. Click its icon (three columns) in the menu bar:
+This builds TrueWide and copies it to `/Applications`. A copy you build yourself opens without the Gatekeeper step.
 
-- **Fix This Display** detects a monitor that reports TV formats or the wrong shape, builds the corrected EDID itself and applies it. No Python or Terminal needed.
-- **Resolution** and **Refresh Rate** list the modes System Settings hides.
-- **Open at Login** keeps the fix applied after restarts. The app also re-applies it after wake and reconnects.
+## Use
 
-### Split Screen (experimental)
+1. Click the TrueWide icon in the menu bar.
+2. Switch on **Fix This Display**. The screen flickers once.
+3. Choose your **Resolution** and **Refresh Rate**.
+4. Switch on **Open at Login** to keep the fix after restarts.
 
-**Split Screen** turns one monitor into 2 or 3 virtual displays shown side by side on it. Each one is a real display to macOS, with its own menu bar, Spaces and full-screen mode, and each can be shared on its own in a video call.
+The header shows the monitor's state: **Fix active**, **Needs fix** or **No fix needed**.
 
-- Layouts: two screens (equal, or one wide and one narrow) and three screens (equal, wide middle, narrow left, narrow right). On a 5120-wide panel, Wide Middle is 1280 + 2560 + 1280.
-- It needs the **Screen Recording** permission, because the app shows each virtual display by capturing it.
-- What you see is a live copy, so it lags a frame or two and runs at up to 120 fps. Protected video shows as black.
-- To share one screen in a video call, set **Default Screen to Share** in the Split Screen menu. When you choose to share your entire screen, the macOS picker covers the panes; TrueWide puts the pointer on that screen's Share button, and you click once. **Control-Option-Command-1/2/3** does the same for a specific screen.
-- Turn it off from the menu or with **Control-Option-Command-U**. Quitting the app also turns it off.
-- When it turns off, windows that were on the virtual displays move to the main display.
+| Before: macOS treats the monitor as a TV | After: the fix is active |
+|---|---|
+| <img alt="Menu showing Needs fix, with a stretched 1920×1080 mode" src="docs/menu-needs-fix.png" width="312"> | <img alt="Menu showing Fix active at 5120×1440 and 165 Hz" src="docs/menu-fixed.png" width="312"> |
 
-A fix is tied to the exact EDID it was made from. Other inputs and picture-by-picture modes of the same monitor report a different EDID, so they're left alone.
+The **Resolution** menu lists every mode the monitor supports, including HiDPI ones. Modes with a different shape are grouped under **Other**.
 
-The app is ad-hoc signed when you build it yourself, so macOS opens it without a Gatekeeper prompt on the Mac that built it.
+<p align="center">
+  <img alt="Resolution menu listing 5120×1440 and scaled modes" src="docs/resolutions.png" width="520">
+</p>
+
+## Split Screen (experimental)
+
+Split Screen divides the monitor into virtual displays shown side by side. macOS treats each one as a real display.
+
+<p align="center">
+  <img alt="A 49-inch monitor split into three screens, each with its own menu bar" src="docs/split-three-screens.jpg" width="100%">
+  <br>
+  <em>A 49" monitor (5120×1440) split into three screens. Each one has its own menu bar.</em>
+</p>
+
+Pick a layout from the menu:
+
+<p align="center">
+  <img alt="Split Screen menu with seven layouts" src="docs/split-layouts.png" width="330">
+</p>
+
+| Layout | Screens on a 5120-wide panel |
+|---|---|
+| 2 Screens: Equal | 2560 + 2560 |
+| 2 Screens: Wide Left | 3440 + 1680 |
+| 2 Screens: Wide Right | 1680 + 3440 |
+| 3 Screens: Equal | 1706 + 1708 + 1706 |
+| 3 Screens: Wide Middle | 1280 + 2560 + 1280 |
+| 3 Screens: Narrow Left | 1280 + 1920 + 1920 |
+| 3 Screens: Narrow Right | 1920 + 1920 + 1280 |
+
+Good to know:
+
+- It needs the **Screen Recording** permission, because TrueWide shows each virtual display by capturing it. Nothing is recorded or sent anywhere.
+- You see a live copy, so it lags a frame or two and runs at up to 120 fps. Protected video shows as black.
+- When the split turns off, windows on the virtual displays move to the main display.
+- The split turns itself off before sleep, and whenever the monitor is unplugged or reconfigured.
+
+### Sharing one screen in a video call
+
+1. Choose a screen under **Split Screen → Default Screen to Share**.
+2. In your call, choose to share your **entire screen**.
+3. The macOS picker covers the monitor, so the split looks like one empty screen. That is expected.
+4. TrueWide puts the pointer on your chosen screen's Share button. **Click once**, without moving the mouse.
+
+### Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `Control-Option-Command-U` | Turn the split off |
+| `Control-Option-Command-1` / `2` / `3` | While the share picker is open: aim at the left, middle or right screen |
+
+## How it works
+
+1. **Reads the EDID**, the data block a monitor uses to describe itself.
+2. **Patches a copy.** It removes the 4K TV video formats (CTA VICs such as 97, 117 and 118) that make macOS label the display a television. It also corrects the physical size when the monitor reports a 16:9 shape for a 32:9 panel, which is what makes macOS choose the wrong native resolution. The DisplayID block holding the 5120-wide timings is left untouched.
+3. **Applies it at runtime** to the Mac's display controller, using the private IOKit call `IOAVServiceSetVirtualEDIDMode`.
+
+A fix is tied to the exact EDID it was made from. Other inputs and picture-by-picture modes of the same monitor report a different EDID, so they are left alone.
+
+Plist overrides in `/Library/Displays/.../Overrides` are ignored on Apple Silicon, which is why TrueWide works at runtime.
 
 ## Command-line tool
 
@@ -63,9 +153,7 @@ The same fix is available without the app, as a CLI plus a LaunchAgent. Don't ru
 make install EDID=profiles/tiansu-ts3449-u5lw/patched.bin
 ```
 
-Unlike the app, the CLI matches displays by vendor and product ID only, so turn it off before using picture-by-picture.
-
-### Other monitors
+For another monitor:
 
 ```bash
 make
@@ -74,45 +162,42 @@ make
 python3 tools/patch_edid.py my-original.bin --info
 python3 tools/patch_edid.py my-original.bin my-patched.bin --remove-tv-vics --size-mm 1198 337
 ./build/edidfix apply my-patched.bin         # test it; unplug the cable to undo
-make install EDID=my-patched.bin             # make it stick
+make install EDID=my-patched.bin             # keep it applied
 ```
 
-Set `--size-mm` to your panel's real width and height. For a 49" 32:9 panel that's about 1198×337 mm. A diagonal of D inches gives roughly `D×24.5` by `D×6.9` mm.
-
-If your monitor works, please add a folder under `profiles/` with `original.bin`, `patched.bin` and the command you used.
-
-### Commands
+Set `--size-mm` to your panel's real width and height. For a 49" 32:9 panel that's about 1198×337 mm.
 
 | Command | What it does |
 |---|---|
 | `edidfix list` | List external displays with vendor:product IDs |
 | `edidfix dump <out.bin> [vendor:product]` | Save a display's current EDID |
-| `edidfix apply <edid.bin>` | Inject the EDID into matching displays (matched by the vendor/product inside the file) |
+| `edidfix apply <edid.bin>` | Apply the EDID to matching displays |
 | `edidfix reset <edid.bin>` | Clear the override on matching displays |
 | `edidfix watch <edid.bin>` | Keep it applied (used by the LaunchAgent) |
 
+The CLI matches displays by vendor and product ID only, so turn it off before using picture-by-picture.
+
+## Tested monitors
+
+| Monitor | Panel | Connection | Result |
+|---|---|---|---|
+| Tiansu TS3449-U5LW | 49", 5120×1440, 165 Hz | DisplayPort (USB-C) | Native 5120×1440 at 165 Hz |
+
+If TrueWide works on your monitor, please open a pull request adding it to this table, with its EDID under `profiles/`.
+
+## Limitations
+
+- **Private APIs.** TrueWide uses undocumented Apple interfaces for the EDID override and for virtual displays. A macOS update could break it.
+- **HiDPI width limit.** M4 Macs limit HiDPI modes to a backing width of about 6720 pixels, so "3840×1080 HiDPI" isn't possible. Native 5120×1440 at 1:1 is fine.
+- **Flicker.** The screen flickers briefly each time the fix is applied.
+- **Signing.** A self-built app is ad-hoc signed. It opens without a Gatekeeper prompt on the Mac that built it. The build pins the app's code-signing requirement to its bundle identifier, so privacy permissions survive rebuilds.
+- **Use at your own risk.** It has been tested on one monitor so far.
+
 ## Uninstall
 
-```bash
-make uninstall
-```
-
-This removes the LaunchAgent and the installed files, and clears the override.
-
-For the app: untick **Fix This Display**, quit it, and delete `/Applications/TrueWide.app`.
-
-## Caveats
-
-- It uses undocumented Apple APIs (`IOAVServiceSetVirtualEDIDMode`). A macOS update could break it.
-- The screen flickers briefly each time the override is applied.
-- On M4 Macs, HiDPI modes are limited to a backing width of about 6720 pixels, so "3840×1080 HiDPI" (7680 wide) isn't possible. Native 5120×1440 at 1:1 is fine.
-- Use at your own risk. It has been tested on one monitor so far.
-
-## Credits
-
-- [danii1/force-edid](https://gist.github.com/danii1/99fa5f849a4d42807418259abfbf03d5): runtime EDID injection on Apple Silicon
-- [kdotc2/mac-edid-override](https://github.com/kdotc2/mac-edid-override): LaunchAgent and re-apply approach
+- **App:** switch off **Fix This Display**, quit TrueWide and delete `/Applications/TrueWide.app`.
+- **CLI:** run `make uninstall`. This removes the LaunchAgent and clears the override.
 
 ## License
 
-MIT
+[MIT](LICENSE)

@@ -66,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         statusItem.button?.image = NSImage(systemSymbolName: "rectangle.split.3x1", accessibilityDescription: "TrueWide")
         let menu = NSMenu()
         menu.delegate = self
+        menu.minimumWidth = MenuStyle.width
         statusItem.menu = menu
 
         sync()
@@ -107,6 +108,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let nc = NSWorkspace.shared.notificationCenter
         for name in [NSWorkspace.didWakeNotification, NSWorkspace.screensDidWakeNotification, NSWorkspace.sessionDidBecomeActiveNotification] {
             nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in self?.scheduleSync(after: 3) }
+        }
+        // Never sleep with a split running: the monitor re-connects on wake.
+        nc.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            if self?.split.isActive == true { self?.log("split: turning off before sleep"); self?.split.stop() }
         }
         // Fallback: a cheap EDID read; re-applies only if an enabled fix was lost.
         timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.sync() }
@@ -151,6 +156,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    /// Changing the monitor's EDID or mode re-connects it, which must never happen under a
+    /// running split: turn the split off first, let the displays settle, then do the work.
+    private func withSplitOff(_ work: @escaping () -> Void) {
+        guard split.isActive else { work(); return }
+        log("split: turning off before changing the monitor")
+        split.stop()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
     }
 
     private func showShareHelp() {
@@ -249,27 +263,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         for s in states {
             let a = s.analysis
-            let header = NSMenuItem(title: a.name, action: nil, keyEquivalent: "")
-            header.isEnabled = false
-            header.attributedTitle = NSAttributedString(string: a.name, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)])
-            menu.addItem(header)
-
+            let native = a.native.map { "Native \($0.w) × \($0.h)" }
+            let header: HeaderRow
             if s.fixed {
-                menu.addItem(info("Fix active: seen as a monitor"))
+                header = HeaderRow(name: a.name, status: "Fix active", statusColor: .systemGreen, detail: native, note: nil)
             } else if a.needsFix {
                 var why: [String] = []
-                if !a.tvVICs.isEmpty { why.append("reports TV formats") }
-                if a.correctedMm != nil { why.append("reports the wrong shape") }
-                menu.addItem(info("Needs fix: " + why.joined(separator: ", ")))
+                if !a.tvVICs.isEmpty { why.append("TV formats") }
+                if a.correctedMm != nil { why.append("the wrong shape") }
+                header = HeaderRow(name: a.name, status: "Needs fix", statusColor: .systemOrange, detail: native,
+                                   note: "Reports " + why.joined(separator: " and "))
             } else {
-                menu.addItem(info("No fix needed"))
+                header = HeaderRow(name: a.name, status: "No fix needed", statusColor: .systemGray, detail: native, note: nil)
             }
-            if let n = a.native { menu.addItem(info("Native: \(n.w) × \(n.h)")) }
+            menu.addItem(.row(header))
 
             if s.fixed || a.needsFix {
-                menu.addItem(ClosureItem("Fix This Display", checked: s.fixed) { [weak self] in
-                    s.fixed ? self?.disable(s) : self?.enable(s)
-                })
+                menu.addItem(.row(SwitchRow(title: "Fix This Display", symbol: "wand.and.stars", isOn: s.fixed) { [weak self, weak menu] on in
+                    // The monitor re-connects, so close the menu and let the change settle.
+                    menu?.cancelTracking()
+                    self?.withSplitOff { on ? self?.enable(s) : self?.disable(s) }
+                }))
             }
             addModeMenus(to: menu, edid: s.original, native: a.native)
             if let id = Modes.displayID(for: s.original) {
@@ -278,10 +292,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let total = CGDisplayPixelsWide(id)
                 var lastCount = 0
                 for l in VirtualSplit.Layout.all {
-                    if l.fractions.count != lastCount { sm.addItem(.separator()); lastCount = l.fractions.count }
+                    if l.fractions.count != lastCount {
+                        sm.addItem(.separator())
+                        if #available(macOS 14.0, *) {
+                            sm.addItem(.sectionHeader(title: "\(l.fractions.count) Screens"))
+                        } else {
+                            sm.addItem(info("\(l.fractions.count) Screens"))
+                        }
+                        lastCount = l.fractions.count
+                    }
                     // While split, the monitor reports its own width, so sizes are shown for the full panel.
                     let sizes = l.widths(total: total).map(String.init).joined(separator: " + ")
-                    sm.addItem(ClosureItem("\(l.title)   (\(sizes))", checked: split.layout == l) { [weak self] in self?.startSplit(l, on: id) })
+                    let name = l.title.components(separatedBy: ": ").last ?? l.title
+                    let item = ClosureItem(name, checked: split.layout == l) { [weak self] in self?.startSplit(l, on: id) }
+                    item.attributedTitle = MenuStyle.titled(name, value: sizes)
+                    item.image = MenuStyle.layoutGlyph(l.fractions)
+                    sm.addItem(item)
                 }
                 sm.addItem(.separator())
                 // Only meaningful while the screen is split, so it is greyed out otherwise.
@@ -299,6 +325,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 dm.addItem(how)
                 let di = NSMenuItem(title: "Default Screen to Share", action: nil, keyEquivalent: "")
                 di.submenu = dm
+                di.icon("rectangle.inset.filled.and.person.filled")
+                if di.image == nil { di.icon("person.crop.rectangle") }
                 di.isEnabled = split.isActive
                 di.toolTip = split.isActive
                     ? "Pick the screen to share in video calls. Choose How This Works for details."
@@ -308,22 +336,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 sm.addItem(info("While sharing: ⌃⌥⌘1 / 2 / 3, then click"))
                 let item = NSMenuItem(title: "Split Screen (Experimental)", action: nil, keyEquivalent: "")
                 item.submenu = sm
+                item.icon("rectangle.split.3x1")
+                if let l = split.layout {
+                    item.attributedTitle = MenuStyle.titled("Split Screen", value: l.title.replacingOccurrences(of: ": ", with: ", "))
+                } else {
+                    item.attributedTitle = MenuStyle.titled("Split Screen", value: "Experimental")
+                }
                 menu.addItem(item)
             }
             menu.addItem(.separator())
         }
 
         let login = SMAppService.mainApp
-        menu.addItem(ClosureItem("Open at Login", checked: login.status == .enabled) { [weak self] in
+        menu.addItem(.row(SwitchRow(title: "Open at Login", symbol: "arrow.right.circle", isOn: login.status == .enabled) { [weak self] on in
             do {
-                if login.status == .enabled { try login.unregister() } else { try login.register() }
+                if on { try login.register() } else { try login.unregister() }
             } catch {
                 self?.log("login item: \(error.localizedDescription)")
             }
-        })
-        menu.addItem(ClosureItem("Show Log") { [logURL] in NSWorkspace.shared.open(logURL) })
+        }))
+        menu.addItem(ClosureItem("Show Log") { [logURL] in NSWorkspace.shared.open(logURL) }.icon("doc.text"))
         menu.addItem(.separator())
-        menu.addItem(ClosureItem("Quit TrueWide") { NSApp.terminate(nil) })
+        menu.addItem(ClosureItem("Quit TrueWide") { NSApp.terminate(nil) }.icon("power"))
     }
 
     private func addModeMenus(to menu: NSMenu, edid: Data, native: (w: Int, h: Int)?) {
@@ -341,7 +375,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let res = NSMenu(), other = NSMenu()
         for k in keys {
-            let item = ClosureItem(k.title, checked: k == curKey) { Modes.set(id, key: k, hz: nil) }
+            let item = ClosureItem(k.title, checked: k == curKey) { [weak self] in self?.withSplitOff { Modes.set(id, key: k, hz: nil) } }
             (matches(k) ? res : other).addItem(item)
         }
         if other.items.count > 0 {
@@ -352,16 +386,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         let resItem = NSMenuItem(title: "Resolution: \(curKey.title)", action: nil, keyEquivalent: "")
         resItem.submenu = res
+        resItem.attributedTitle = MenuStyle.titled("Resolution", value: curKey.title)
+        resItem.icon("aspectratio")
         menu.addItem(resItem)
 
         let rates = Array(Set(modes.filter { Modes.key($0) == curKey }.map(Modes.hz))).sorted(by: >)
         if rates.count > 1 {
             let hzMenu = NSMenu()
             for r in rates {
-                hzMenu.addItem(ClosureItem("\(r) Hz", checked: r == curHz) { Modes.set(id, key: curKey, hz: r) })
+                hzMenu.addItem(ClosureItem("\(r) Hz", checked: r == curHz) { [weak self] in self?.withSplitOff { Modes.set(id, key: curKey, hz: r) } })
             }
             let hzItem = NSMenuItem(title: "Refresh Rate: \(curHz) Hz", action: nil, keyEquivalent: "")
             hzItem.submenu = hzMenu
+            hzItem.attributedTitle = MenuStyle.titled("Refresh Rate", value: "\(curHz) Hz")
+            hzItem.icon("speedometer")
             menu.addItem(hzItem)
         }
     }

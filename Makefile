@@ -19,6 +19,14 @@ $(APP): app/Sources/*.swift app/Sources/Private.h app/Info.plist
 	codesign --force --sign - -r='designated => identifier "io.github.truewide.TrueWide"' $(APP)
 	@touch $(APP)
 
+# A zip of the app for a GitHub release. The app is ad-hoc signed, not notarized.
+VERSION = 0.0.1-beta
+dist: $(APP)
+	@mkdir -p dist
+	@rm -f dist/TrueWide-$(VERSION).zip
+	ditto -c -k --keepParent $(APP) dist/TrueWide-$(VERSION).zip
+	@shasum -a 256 dist/TrueWide-$(VERSION).zip
+
 install-app: $(APP)
 	-pkill -x TrueWide
 	ditto $(APP) /Applications/TrueWide.app
@@ -33,4 +41,4 @@ uninstall:
 clean:
 	rm -rf build
 
-.PHONY: app install-app install uninstall clean
+.PHONY: app dist install-app install uninstall clean
