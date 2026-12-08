@@ -145,6 +145,7 @@ final class VirtualSplit {
             throw SplitError.noPermission
         }
         self.physical = physical
+        let modeBefore = CGDisplayCopyDisplayMode(physical)
         let bounds = CGDisplayBounds(physical)
         let pw = CGDisplayPixelsWide(physical), ph = CGDisplayPixelsHigh(physical)
         let mm = CGDisplayScreenSize(physical)
@@ -173,6 +174,19 @@ final class VirtualSplit {
         count = n
         self.layout = layout
         try await Task.sleep(nanoseconds: 1_200_000_000)
+
+        // macOS keeps a separate saved configuration for every set of connected displays. Adding
+        // the virtual displays switches to the set "monitor + virtual screens", which can bring
+        // back an older resolution or refresh rate for the monitor. Put back the mode it had.
+        if let want = modeBefore, let now = CGDisplayCopyDisplayMode(physical), now.ioDisplayModeID != want.ioDisplayModeID {
+            var cfg: CGDisplayConfigRef?
+            if CGBeginDisplayConfiguration(&cfg) == .success {
+                CGConfigureDisplayWithDisplayMode(cfg, physical, want, nil)
+                CGCompleteDisplayConfiguration(cfg, .permanently)
+            }
+            twLog("split: kept the monitor at \(want.pixelWidth)x\(want.pixelHeight) @ \(Int(want.refreshRate.rounded())) Hz")
+            try await Task.sleep(nanoseconds: 1_500_000_000)
+        }
 
         await arrange(at: bounds.origin)
         guard physicalScreen() != nil else { stop(); throw SplitError.notReady }
