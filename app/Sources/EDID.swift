@@ -2,7 +2,7 @@ import Foundation
 import CryptoKit
 
 /// Reads a monitor EDID and builds a corrected copy that macOS treats as a monitor
-/// at its native resolution. Mirrors tools/patch_edid.py.
+/// at its native resolution.
 enum EDIDTool {
     /// 4K/8K "TV" formats that make macOS label the display a Television.
     static let tvVICs: Set<Int> = Set(93...107).union(114...127).union(193...219)

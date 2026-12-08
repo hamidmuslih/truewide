@@ -145,45 +145,13 @@ A fix is tied to the exact EDID it was made from. Other inputs and picture-by-pi
 
 Plist overrides in `/Library/Displays/.../Overrides` are ignored on Apple Silicon, which is why TrueWide works at runtime.
 
-## Command-line tool
-
-The same fix is available without the app, as a CLI plus a LaunchAgent. Don't run both at once.
-
-```bash
-make install EDID=profiles/tiansu-ts3449-u5lw/patched.bin
-```
-
-For another monitor:
-
-```bash
-make
-./build/edidfix list                         # find your monitor's vendor:product
-./build/edidfix dump my-original.bin 4cf4:0049
-python3 tools/patch_edid.py my-original.bin --info
-python3 tools/patch_edid.py my-original.bin my-patched.bin --remove-tv-vics --size-mm 1198 337
-./build/edidfix apply my-patched.bin         # test it; unplug the cable to undo
-make install EDID=my-patched.bin             # keep it applied
-```
-
-Set `--size-mm` to your panel's real width and height. For a 49" 32:9 panel that's about 1198×337 mm.
-
-| Command | What it does |
-|---|---|
-| `edidfix list` | List external displays with vendor:product IDs |
-| `edidfix dump <out.bin> [vendor:product]` | Save a display's current EDID |
-| `edidfix apply <edid.bin>` | Apply the EDID to matching displays |
-| `edidfix reset <edid.bin>` | Clear the override on matching displays |
-| `edidfix watch <edid.bin>` | Keep it applied (used by the LaunchAgent) |
-
-The CLI matches displays by vendor and product ID only, so turn it off before using picture-by-picture.
-
 ## Tested monitors
 
 | Monitor | Panel | Connection | Result |
 |---|---|---|---|
 | Tiansu TS3449-U5LW | 49", 5120×1440, 165 Hz | DisplayPort (USB-C) | Native 5120×1440 at 165 Hz |
 
-If TrueWide works on your monitor, please open a pull request adding it to this table, with its EDID under `profiles/`.
+If TrueWide works on your monitor, please open a pull request adding it to this table. The original EDID of each tested monitor is kept under `profiles/` for reference.
 
 ## Limitations
 
@@ -195,8 +163,7 @@ If TrueWide works on your monitor, please open a pull request adding it to this 
 
 ## Uninstall
 
-- **App:** switch off **Fix This Display**, quit TrueWide and delete `/Applications/TrueWide.app`.
-- **CLI:** run `make uninstall`. This removes the LaunchAgent and clears the override.
+Switch off **Fix This Display**, quit TrueWide and delete `/Applications/TrueWide.app`.
 
 ## License
 
