@@ -1,5 +1,5 @@
 APP     = build/TrueWide.app
-VERSION = 0.0.2-beta
+VERSION = 0.0.3-beta
 
 app: $(APP)
 
