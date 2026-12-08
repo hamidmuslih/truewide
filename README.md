@@ -120,6 +120,7 @@ Good to know:
 - You see a live copy, so it lags a frame or two and runs at up to 120 fps. Protected video shows as black.
 - When the split turns off, windows on the virtual displays move to the main display.
 - The split turns itself off before sleep, and whenever the monitor is unplugged or reconfigured.
+- **Restore After Reconnect** (on by default) brings the same layout back once the monitor is plugged in again or the Mac wakes. Turning the split off yourself keeps it off.
 
 ### Sharing one screen in a video call
 

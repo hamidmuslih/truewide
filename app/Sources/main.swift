@@ -60,6 +60,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pending: DispatchWorkItem?
     private var timer: Timer?
     private let split = VirtualSplit()
+    private var lastReconfig = Date()
+    private var splitStarting = false
+    private var autoStarts: [Date] = []
     private let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/TrueWide.log")
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -101,8 +104,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
 
         CGDisplayRegisterReconfigurationCallback({ _, flags, ctx in
-            guard flags.contains(.addFlag) || flags.contains(.enabledFlag) || flags.contains(.setModeFlag), let ctx else { return }
-            Unmanaged<AppDelegate>.fromOpaque(ctx).takeUnretainedValue().scheduleSync(after: 2)
+            guard let ctx else { return }
+            let me = Unmanaged<AppDelegate>.fromOpaque(ctx).takeUnretainedValue()
+            me.lastReconfig = Date()
+            guard flags.contains(.addFlag) || flags.contains(.enabledFlag) || flags.contains(.setModeFlag) else { return }
+            me.scheduleSync(after: 2)
         }, Unmanaged.passUnretained(self).toOpaque())
 
         let nc = NSWorkspace.shared.notificationCenter
@@ -121,8 +127,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: Split screen (experimental)
 
-    private func startSplit(_ layout: VirtualSplit.Layout, on id: CGDirectDisplayID, requireCapture: Bool = true) {
+    private func startSplit(_ layout: VirtualSplit.Layout, on id: CGDirectDisplayID, requireCapture: Bool = true, auto: Bool = false) {
+        if !auto, let s = states.first(where: { Modes.displayID(for: $0.original) == id }) {
+            // Remember the split so it can come back after the monitor reconnects.
+            let d = UserDefaults.standard
+            d.set(true, forKey: "splitWanted")
+            d.set(layout.id, forKey: "splitLayout")
+            d.set(EDIDTool.sha(s.original), forKey: "splitDisplay")
+            autoStarts = []
+        }
+        splitStarting = true
         Task { @MainActor in
+            defer { splitStarting = false }
             do {
                 try await split.start(layout: layout, on: id, requireCapture: requireCapture)
             } catch VirtualSplit.SplitError.noPermission {
@@ -187,6 +203,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         a.runModal()
     }
 
+    /// The user turned the split off, so it should stay off until they start it again.
+    private func stopSplitByUser() {
+        UserDefaults.standard.set(false, forKey: "splitWanted")
+        split.stop()
+    }
+
+    /// Brings the last split back once its monitor has returned and settled: after a cable
+    /// reconnect (any port that reports the same EDID), wake from sleep, or a resolution change.
+    private func restoreSplitIfWanted() {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: "splitWanted"), !d.bool(forKey: "splitRestoreOff"), !split.isActive, !splitStarting else { return }
+        guard Date().timeIntervalSince(lastReconfig) > 4, CGPreflightScreenCaptureAccess(),
+              let layout = VirtualSplit.Layout.all.first(where: { $0.id == d.integer(forKey: "splitLayout") }),
+              let want = d.string(forKey: "splitDisplay"),
+              let s = states.first(where: { EDIDTool.sha($0.original) == want }), s.fixed || !s.analysis.needsFix,
+              let id = Modes.displayID(for: s.original) else {
+            scheduleSync(after: 3)      // not ready yet: look again shortly
+            return
+        }
+        // Never loop: at most three automatic starts in two minutes.
+        autoStarts = autoStarts.filter { Date().timeIntervalSince($0) < 120 }
+        guard autoStarts.count < 3 else { return }
+        autoStarts.append(Date())
+        log("split: monitor is back, restoring \(layout.title)")
+        startSplit(layout, on: id, auto: true)
+    }
+
     private func registerHotKeys() {
         // Control-Option-Command-U turns the split off; Control-Option-Command-1/2/3 puts the
         // pointer on that screen's "Share Entire Screen" button while the macOS share picker is open.
@@ -206,7 +249,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         NotificationCenter.default.addObserver(forName: Notification.Name("TrueWideHotKey"), object: nil, queue: .main) { [weak self] note in
             guard let id = note.userInfo?["id"] as? Int else { return }
-            if id == 0 { self?.split.stop() } else { self?.split.movePointer(toScreen: id) }
+            if id == 0 { self?.stopSplitByUser() } else { self?.split.movePointer(toScreen: id) }
         }
     }
 
@@ -232,6 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         states = out
+        restoreSplitIfWanted()
     }
 
     private func enable(_ s: DisplayState) {
@@ -243,6 +287,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func disable(_ s: DisplayState) {
+        UserDefaults.standard.set(false, forKey: "splitWanted")
         store.remove(original: s.original)
         let ok = AVService.reset(s.service)
         log("\(s.analysis.name): fix disabled, reset \(ok ? "ok" : "FAILED")")
@@ -288,7 +333,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             addModeMenus(to: menu, edid: s.original, native: a.native)
             if let id = Modes.displayID(for: s.original) {
                 let sm = NSMenu()
-                sm.addItem(ClosureItem("Off", checked: !split.isActive) { [weak self] in self?.split.stop() })
+                sm.addItem(ClosureItem("Off", checked: !split.isActive) { [weak self] in self?.stopSplitByUser() })
                 let total = CGDisplayPixelsWide(id)
                 var lastCount = 0
                 for l in VirtualSplit.Layout.all {
@@ -332,6 +377,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     ? "Pick the screen to share in video calls. Choose How This Works for details."
                     : "Turn on 2 Screens or 3 Screens first."
                 sm.addItem(di)
+                let restoreOff = UserDefaults.standard.bool(forKey: "splitRestoreOff")
+                let ri = ClosureItem("Restore After Reconnect", checked: !restoreOff) { UserDefaults.standard.set(!restoreOff, forKey: "splitRestoreOff") }
+                ri.icon("arrow.triangle.2.circlepath")
+                ri.toolTip = "Bring the same split back when the monitor is plugged in again or the Mac wakes."
+                sm.addItem(ri)
+                sm.addItem(.separator())
                 sm.addItem(info("Turn off anytime: ⌃⌥⌘U"))
                 sm.addItem(info("While sharing: ⌃⌥⌘1 / 2 / 3, then click"))
                 let item = NSMenuItem(title: "Split Screen (Experimental)", action: nil, keyEquivalent: "")
