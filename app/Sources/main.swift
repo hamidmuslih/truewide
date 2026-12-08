@@ -1,5 +1,6 @@
 import AppKit
 import ServiceManagement
+import Carbon.HIToolbox
 
 final class ClosureItem: NSMenuItem {
     private var handler: (() -> Void)?
@@ -58,6 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var states: [DisplayState] = []
     private var pending: DispatchWorkItem?
     private var timer: Timer?
+    private let split = VirtualSplit()
     private let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/UltrawideFix.log")
 
     func applicationDidFinishLaunching(_ note: Notification) {
@@ -69,6 +71,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sync()
         if CommandLine.arguments.contains("--auto") {
             for s in states where !s.fixed && s.analysis.needsFix { enable(s) }
+        }
+        registerStopHotKey()
+        // --split N starts split screen at launch; --split-test N checks geometry for 8 s without capture.
+        let args = CommandLine.arguments
+        for flag in ["--split", "--split-test"] {
+            if let i = args.firstIndex(of: flag), i + 1 < args.count, let n = Int(args[i + 1]), (2...5).contains(n),
+               let s = states.first, let id = Modes.displayID(for: s.original) {
+                startSplit(n, on: id, requireCapture: flag == "--split")
+                if flag == "--split-test" {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 8) { [weak self] in self?.split.stop() }
+                }
+            }
         }
 
         CGDisplayRegisterReconfigurationCallback({ _, flags, ctx in
@@ -84,12 +98,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.sync() }
     }
 
-    private func log(_ s: String) {
-        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(s)\n"
-        if let h = try? FileHandle(forWritingTo: logURL) {
-            h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close()
-        } else {
-            try? line.write(to: logURL, atomically: true, encoding: .utf8)
+    private func log(_ s: String) { uwLog(s) }
+
+    // MARK: Split screen (experimental)
+
+    private func startSplit(_ n: Int, on id: CGDirectDisplayID, requireCapture: Bool = true) {
+        Task { @MainActor in
+            do {
+                try await split.start(count: n, on: id, requireCapture: requireCapture)
+            } catch VirtualSplit.SplitError.noPermission {
+                let a = NSAlert()
+                a.messageText = "Screen Recording permission needed"
+                a.informativeText = "Split Screen shows each virtual screen by capturing it. Allow Ultrawide Fix under System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen the app."
+                NSApp.activate(ignoringOtherApps: true)
+                a.runModal()
+            } catch {
+                split.stop()
+                log("split: failed: \(error)")
+            }
+        }
+    }
+
+    private func registerStopHotKey() {
+        // Control-Option-Command-U turns the split off, in case the menu is hard to reach.
+        var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
+        InstallEventHandler(GetApplicationEventTarget(), { _, _, _ in
+            NotificationCenter.default.post(name: Notification.Name("UWFStopSplit"), object: nil)
+            return noErr
+        }, 1, &spec, nil, nil)
+        var ref: EventHotKeyRef?
+        RegisterEventHotKey(UInt32(kVK_ANSI_U), UInt32(controlKey | optionKey | cmdKey),
+                            EventHotKeyID(signature: OSType(0x55574658), id: 1), GetApplicationEventTarget(), 0, &ref)
+        NotificationCenter.default.addObserver(forName: Notification.Name("UWFStopSplit"), object: nil, queue: .main) { [weak self] _ in
+            self?.split.stop()
         }
     }
 
@@ -169,6 +210,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 })
             }
             addModeMenus(to: menu, edid: s.original, native: a.native)
+            if let id = Modes.displayID(for: s.original) {
+                let sm = NSMenu()
+                sm.addItem(ClosureItem("Off", checked: !split.isActive) { [weak self] in self?.split.stop() })
+                for n in 2...5 {
+                    sm.addItem(ClosureItem("\(n) Screens", checked: split.count == n) { [weak self] in self?.startSplit(n, on: id) })
+                }
+                sm.addItem(.separator())
+                sm.addItem(info("Turn off anytime: ⌃⌥⌘U"))
+                let item = NSMenuItem(title: "Split Screen (Experimental)", action: nil, keyEquivalent: "")
+                item.submenu = sm
+                menu.addItem(item)
+            }
             menu.addItem(.separator())
         }
 

@@ -10,9 +10,9 @@ APP = build/UltrawideFix.app
 
 app: $(APP)
 
-$(APP): app/Sources/*.swift app/Info.plist
+$(APP): app/Sources/*.swift app/Sources/Private.h app/Info.plist
 	@mkdir -p $(APP)/Contents/MacOS
-	swiftc -O -target arm64-apple-macos13.0 -o $(APP)/Contents/MacOS/UltrawideFix app/Sources/*.swift
+	swiftc -O -target arm64-apple-macos13.0 -import-objc-header app/Sources/Private.h -o $(APP)/Contents/MacOS/UltrawideFix app/Sources/*.swift
 	cp app/Info.plist $(APP)/Contents/Info.plist
 	codesign --force --sign - $(APP)
 	@touch $(APP)

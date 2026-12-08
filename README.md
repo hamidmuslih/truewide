@@ -40,6 +40,15 @@ This builds **Ultrawide Fix**, a menu bar app, and copies it to `/Applications`.
 - **Resolution** and **Refresh Rate** list the modes System Settings hides.
 - **Open at Login** keeps the fix applied after restarts. The app also re-applies it after wake and reconnects.
 
+### Split Screen (experimental)
+
+**Split Screen** turns one monitor into 2 to 5 virtual displays shown side by side on it. Each one is a real display to macOS, with its own menu bar, Spaces and full-screen mode, and each can be shared on its own in a video call.
+
+- It needs the **Screen Recording** permission, because the app shows each virtual display by capturing it.
+- What you see is a live copy, so it lags a frame or two and runs at up to 120 fps. Protected video shows as black.
+- Turn it off from the menu or with **Control-Option-Command-U**. Quitting the app also turns it off.
+- When it turns off, windows that were on the virtual displays move to the main display.
+
 A fix is tied to the exact EDID it was made from. Other inputs and picture-by-picture modes of the same monitor report a different EDID, so they're left alone.
 
 The app is ad-hoc signed when you build it yourself, so macOS opens it without a Gatekeeper prompt on the Mac that built it.
