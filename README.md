@@ -1,0 +1,87 @@
+# ultrawide-edid-fix
+
+Get the real native resolution on super-ultrawide monitors that macOS mistakes for a TV, on Apple Silicon Macs. No third-party app needed.
+
+## The problem
+
+Some budget 49" 32:9 monitors (5120×1440) send an EDID that confuses macOS:
+
+- **4K TV video formats** (CTA VICs such as 97, 117, 118) make macOS label the display a **Television**. System Settings then only offers stretched 16:9 TV resolutions like 3840×2160.
+- **A 16:9 physical size** (for example 108×61 cm instead of about 120×34 cm) makes macOS pick 2560×1440 as native. The real 5120×1440 only appears as a double-size HiDPI mode (it looks like 2560×720).
+
+A different cable doesn't help: both HDMI and DisplayPort showed the same behaviour on the monitor this was built for.
+
+## What it does
+
+1. `tools/patch_edid.py` makes a corrected copy of the monitor's EDID. It removes the TV formats and sets the true physical size. The DisplayID block that holds the 5120-wide timings is left untouched.
+2. `edidfix` sends the corrected EDID to the Mac's display controller at runtime, using the same private IOKit calls as [force-edid](https://gist.github.com/danii1/99fa5f849a4d42807418259abfbf03d5) and [mac-edid-override](https://github.com/kdotc2/mac-edid-override).
+3. A LaunchAgent runs `edidfix watch`, which re-applies the override after login, wake and cable reconnects.
+
+Nothing is written to the monitor. Unplugging the cable, restarting, or running `edidfix reset` brings back the original EDID.
+
+**Result on a Tiansu TS3449-U5LW with a MacBook Pro M4 Pro (macOS 26):** native 5120×1440 at 1:1, up to 165 Hz, no "Television" label, and 3840×1080 up to 165 Hz.
+
+## Requirements
+
+- An Apple Silicon Mac (M1 to M4). Plist overrides in `/Library/Displays/.../Overrides` are ignored on Apple Silicon, which is why this works at runtime instead.
+- Xcode Command Line Tools (`xcode-select --install`) for `clang`.
+- Python 3 for the patch script.
+
+## Quick start (Tiansu TS3449-U5LW)
+
+```bash
+git clone <this repo> && cd ultrawide-edid-fix
+make install EDID=profiles/tiansu-ts3449-u5lw/patched.bin
+```
+
+Then pick 5120×1440 in System Settings → Displays.
+
+## Other monitors
+
+```bash
+make
+./build/edidfix list                         # find your monitor's vendor:product
+./build/edidfix dump my-original.bin 4cf4:0049
+python3 tools/patch_edid.py my-original.bin --info
+python3 tools/patch_edid.py my-original.bin my-patched.bin --remove-tv-vics --size-mm 1198 337
+./build/edidfix apply my-patched.bin         # test it; unplug the cable to undo
+make install EDID=my-patched.bin             # make it stick
+```
+
+Set `--size-mm` to your panel's real width and height. For a 49" 32:9 panel that's about 1198×337 mm. A diagonal of D inches gives roughly `D×24.5` by `D×6.9` mm.
+
+If your monitor works, please add a folder under `profiles/` with `original.bin`, `patched.bin` and the command you used.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `edidfix list` | List external displays with vendor:product IDs |
+| `edidfix dump <out.bin> [vendor:product]` | Save a display's current EDID |
+| `edidfix apply <edid.bin>` | Inject the EDID into matching displays (matched by the vendor/product inside the file) |
+| `edidfix reset <edid.bin>` | Clear the override on matching displays |
+| `edidfix watch <edid.bin>` | Keep it applied (used by the LaunchAgent) |
+
+## Uninstall
+
+```bash
+make uninstall
+```
+
+This removes the LaunchAgent and the installed files, and clears the override.
+
+## Caveats
+
+- It uses undocumented Apple APIs (`IOAVServiceSetVirtualEDIDMode`). A macOS update could break it.
+- The screen flickers briefly each time the override is applied.
+- On M4 Macs, HiDPI modes are limited to a backing width of about 6720 pixels, so "3840×1080 HiDPI" (7680 wide) isn't possible. Native 5120×1440 at 1:1 is fine.
+- Use at your own risk. It has been tested on one monitor so far.
+
+## Credits
+
+- [danii1/force-edid](https://gist.github.com/danii1/99fa5f849a4d42807418259abfbf03d5): runtime EDID injection on Apple Silicon
+- [kdotc2/mac-edid-override](https://github.com/kdotc2/mac-edid-override): LaunchAgent and re-apply approach
+
+## License
+
+MIT
