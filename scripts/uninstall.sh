@@ -2,8 +2,8 @@
 # Remove the LaunchAgent and clear the EDID override.
 set -euo pipefail
 
-LABEL="io.github.ultrawide-edid-fix"
-DEST="$HOME/Library/Application Support/ultrawide-edid-fix"
+LABEL="io.github.truewide.edidfix"
+DEST="$HOME/Library/Application Support/truewide"
 AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
 
 launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true

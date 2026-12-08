@@ -3,13 +3,13 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>io.github.ultrawide-edid-fix.app</string>
+    <string>io.github.truewide.TrueWide</string>
     <key>CFBundleName</key>
-    <string>Ultrawide Fix</string>
+    <string>TrueWide</string>
     <key>CFBundleDisplayName</key>
-    <string>Ultrawide Fix</string>
+    <string>TrueWide</string>
     <key>CFBundleExecutable</key>
-    <string>UltrawideFix</string>
+    <string>TrueWide</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>

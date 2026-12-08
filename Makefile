@@ -6,23 +6,23 @@ build/edidfix: src/edidfix.m
 	@mkdir -p build
 	$(CC) $(CFLAGS) $(LDFLAGS) -o $@ $<
 
-APP = build/UltrawideFix.app
+APP = build/TrueWide.app
 
 app: $(APP)
 
 $(APP): app/Sources/*.swift app/Sources/Private.h app/Info.plist
 	@mkdir -p $(APP)/Contents/MacOS
-	swiftc -O -target arm64-apple-macos13.0 -import-objc-header app/Sources/Private.h -o $(APP)/Contents/MacOS/UltrawideFix app/Sources/*.swift
+	swiftc -O -target arm64-apple-macos13.0 -import-objc-header app/Sources/Private.h -o $(APP)/Contents/MacOS/TrueWide app/Sources/*.swift
 	cp app/Info.plist $(APP)/Contents/Info.plist
 	@# Ad-hoc signature with a fixed designated requirement, so macOS privacy permissions
 	@# (Screen Recording) survive rebuilds instead of being tied to each build's hash.
-	codesign --force --sign - -r='designated => identifier "io.github.ultrawide-edid-fix.app"' $(APP)
+	codesign --force --sign - -r='designated => identifier "io.github.truewide.TrueWide"' $(APP)
 	@touch $(APP)
 
 install-app: $(APP)
-	-pkill -x UltrawideFix
-	ditto $(APP) /Applications/UltrawideFix.app
-	open /Applications/UltrawideFix.app
+	-pkill -x TrueWide
+	ditto $(APP) /Applications/TrueWide.app
+	open /Applications/TrueWide.app
 
 install: build/edidfix
 	./scripts/install.sh $(EDID)

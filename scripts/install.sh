@@ -10,10 +10,10 @@ if [[ -z "$EDID" || ! -f "$EDID" ]]; then
 fi
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-LABEL="io.github.ultrawide-edid-fix"
-DEST="$HOME/Library/Application Support/ultrawide-edid-fix"
+LABEL="io.github.truewide.edidfix"
+DEST="$HOME/Library/Application Support/truewide"
 AGENT="$HOME/Library/LaunchAgents/$LABEL.plist"
-LOG="$HOME/Library/Logs/ultrawide-edid-fix.log"
+LOG="$HOME/Library/Logs/truewide-edidfix.log"
 
 make -C "$ROOT" build/edidfix >/dev/null
 

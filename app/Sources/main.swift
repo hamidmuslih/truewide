@@ -60,10 +60,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var pending: DispatchWorkItem?
     private var timer: Timer?
     private let split = VirtualSplit()
-    private let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/UltrawideFix.log")
+    private let logURL = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/TrueWide.log")
 
     func applicationDidFinishLaunching(_ note: Notification) {
-        statusItem.button?.image = NSImage(systemSymbolName: "rectangle.split.3x1", accessibilityDescription: "Ultrawide Fix")
+        statusItem.button?.image = NSImage(systemSymbolName: "rectangle.split.3x1", accessibilityDescription: "TrueWide")
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
@@ -73,12 +73,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             for s in states where !s.fixed && s.analysis.needsFix { enable(s) }
         }
         registerHotKeys()
+        if !CGPreflightScreenCaptureAccess() && !UserDefaults.standard.bool(forKey: "askedScreenRecording") {
+            UserDefaults.standard.set(true, forKey: "askedScreenRecording")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.askForScreenRecording() }
+        }
+        split.defaultShareScreen = { count in
+            // 0 off, 1 left, 2 middle, 3 right
+            switch UserDefaults.standard.integer(forKey: "defaultShareScreen") {
+            case 1: return 1
+            case 2: return count >= 3 ? 2 : 1
+            case 3: return count
+            default: return 0
+            }
+        }
         // --split N starts split screen at launch; --split-test N checks geometry for 20 s without capture.
         let args = CommandLine.arguments
         for flag in ["--split", "--split-test"] {
-            if let i = args.firstIndex(of: flag), i + 1 < args.count, let n = Int(args[i + 1]), (2...3).contains(n),
+            if let i = args.firstIndex(of: flag), i + 1 < args.count, let n = Int(args[i + 1]), (1...VirtualSplit.Layout.all.count).contains(n),
                let s = states.first, let id = Modes.displayID(for: s.original) {
-                startSplit(n, on: id, requireCapture: flag == "--split")
+                // 1-7 selects a layout (see VirtualSplit.Layout.all)
+                startSplit(VirtualSplit.Layout.all[n - 1], on: id, requireCapture: flag == "--split")
                 if flag == "--split-test" {
                     DispatchQueue.main.asyncAfter(deadline: .now() + 20) { [weak self] in self?.split.stop() }
                 }
@@ -98,25 +112,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         timer = Timer.scheduledTimer(withTimeInterval: 10, repeats: true) { [weak self] _ in self?.sync() }
     }
 
-    private func log(_ s: String) { uwLog(s) }
+    private func log(_ s: String) { twLog(s) }
 
     // MARK: Split screen (experimental)
 
-    private func startSplit(_ n: Int, on id: CGDirectDisplayID, requireCapture: Bool = true) {
+    private func startSplit(_ layout: VirtualSplit.Layout, on id: CGDirectDisplayID, requireCapture: Bool = true) {
         Task { @MainActor in
             do {
-                try await split.start(count: n, on: id, requireCapture: requireCapture)
+                try await split.start(layout: layout, on: id, requireCapture: requireCapture)
             } catch VirtualSplit.SplitError.noPermission {
-                let a = NSAlert()
-                a.messageText = "Screen Recording permission needed"
-                a.informativeText = "Split Screen shows each virtual screen by capturing it. Allow Ultrawide Fix under System Settings > Privacy & Security > Screen & System Audio Recording, then quit and reopen the app."
-                NSApp.activate(ignoringOtherApps: true)
-                a.runModal()
+                askForScreenRecording()
             } catch {
                 split.stop()
                 log("split: failed: \(error)")
             }
         }
+    }
+
+    /// Split Screen shows each virtual screen by capturing it, which needs Screen Recording.
+    /// Asked once at first launch, and again whenever a split is requested without it.
+    private func askForScreenRecording() {
+        CGRequestScreenCaptureAccess()      // adds TrueWide to the list in System Settings
+        let a = NSAlert()
+        a.messageText = "Allow Screen Recording for Split Screen"
+        a.informativeText = """
+        Split Screen shows each virtual screen by capturing it, so macOS asks for the Screen Recording permission. TrueWide does not record or send anything.
+
+        1. Click Open Settings.
+        2. Switch TrueWide on under Screen & System Audio Recording.
+        3. Quit and reopen TrueWide.
+
+        The resolution fix works without this permission.
+        """
+        a.addButton(withTitle: "Open Settings")
+        a.addButton(withTitle: "Later")
+        NSApp.activate(ignoringOtherApps: true)
+        if a.runModal() == .alertFirstButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func showShareHelp() {
+        let a = NSAlert()
+        a.icon = NSImage(systemSymbolName: "info.circle", accessibilityDescription: "Info")
+        a.messageText = "Sharing one screen in a video call"
+        a.informativeText = """
+        While the screen is split, each part is its own display, so you can share just one of them.
+
+        1. Choose the screen under Default Screen to Share.
+        2. In your call (Google Meet, Zoom, Teams), choose to share your entire screen.
+        3. macOS shows its screen picker. It covers the monitor, so the split looks like one empty screen. That is expected.
+        4. TrueWide puts the pointer on the Share button of your chosen screen. Click once, without moving the mouse.
+
+        To share a different screen that time, press Control-Option-Command-1, 2 or 3 (left to right) while the picker is open, then click.
+
+        Press Esc to cancel the picker.
+        """
+        NSApp.activate(ignoringOtherApps: true)
+        a.runModal()
     }
 
     private func registerHotKeys() {
@@ -127,7 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var hk = EventHotKeyID()
             GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                               nil, MemoryLayout<EventHotKeyID>.size, nil, &hk)
-            NotificationCenter.default.post(name: Notification.Name("UWFHotKey"), object: nil, userInfo: ["id": Int(hk.id)])
+            NotificationCenter.default.post(name: Notification.Name("TrueWideHotKey"), object: nil, userInfo: ["id": Int(hk.id)])
             return noErr
         }, 1, &spec, nil, nil)
         let mods = UInt32(controlKey | optionKey | cmdKey)
@@ -136,7 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             RegisterEventHotKey(UInt32(key), mods, EventHotKeyID(signature: OSType(0x55574658), id: UInt32(id)),
                                 GetApplicationEventTarget(), 0, &ref)
         }
-        NotificationCenter.default.addObserver(forName: Notification.Name("UWFHotKey"), object: nil, queue: .main) { [weak self] note in
+        NotificationCenter.default.addObserver(forName: Notification.Name("TrueWideHotKey"), object: nil, queue: .main) { [weak self] note in
             guard let id = note.userInfo?["id"] as? Int else { return }
             if id == 0 { self?.split.stop() } else { self?.split.movePointer(toScreen: id) }
         }
@@ -221,10 +275,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             if let id = Modes.displayID(for: s.original) {
                 let sm = NSMenu()
                 sm.addItem(ClosureItem("Off", checked: !split.isActive) { [weak self] in self?.split.stop() })
-                for n in 2...3 {
-                    sm.addItem(ClosureItem("\(n) Screens", checked: split.count == n) { [weak self] in self?.startSplit(n, on: id) })
+                let total = CGDisplayPixelsWide(id)
+                var lastCount = 0
+                for l in VirtualSplit.Layout.all {
+                    if l.fractions.count != lastCount { sm.addItem(.separator()); lastCount = l.fractions.count }
+                    // While split, the monitor reports its own width, so sizes are shown for the full panel.
+                    let sizes = l.widths(total: total).map(String.init).joined(separator: " + ")
+                    sm.addItem(ClosureItem("\(l.title)   (\(sizes))", checked: split.layout == l) { [weak self] in self?.startSplit(l, on: id) })
                 }
                 sm.addItem(.separator())
+                // Only meaningful while the screen is split, so it is greyed out otherwise.
+                sm.autoenablesItems = false
+                let dm = NSMenu()
+                let cur = UserDefaults.standard.integer(forKey: "defaultShareScreen")
+                var choices = [(0, "Off"), (1, "Left Screen"), (3, "Right Screen")]
+                if split.count == 3 { choices.insert((2, "Middle Screen"), at: 2) }
+                for (value, title) in choices {
+                    dm.addItem(ClosureItem(title, checked: cur == value) { UserDefaults.standard.set(value, forKey: "defaultShareScreen") })
+                }
+                dm.addItem(.separator())
+                let how = ClosureItem("How This Works…") { [weak self] in self?.showShareHelp() }
+                how.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: "Info")
+                dm.addItem(how)
+                let di = NSMenuItem(title: "Default Screen to Share", action: nil, keyEquivalent: "")
+                di.submenu = dm
+                di.isEnabled = split.isActive
+                di.toolTip = split.isActive
+                    ? "Pick the screen to share in video calls. Choose How This Works for details."
+                    : "Turn on 2 Screens or 3 Screens first."
+                sm.addItem(di)
                 sm.addItem(info("Turn off anytime: ⌃⌥⌘U"))
                 sm.addItem(info("While sharing: ⌃⌥⌘1 / 2 / 3, then click"))
                 let item = NSMenuItem(title: "Split Screen (Experimental)", action: nil, keyEquivalent: "")
@@ -244,7 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         })
         menu.addItem(ClosureItem("Show Log") { [logURL] in NSWorkspace.shared.open(logURL) })
         menu.addItem(.separator())
-        menu.addItem(ClosureItem("Quit Ultrawide Fix") { NSApp.terminate(nil) })
+        menu.addItem(ClosureItem("Quit TrueWide") { NSApp.terminate(nil) })
     }
 
     private func addModeMenus(to menu: NSMenu, edid: Data, native: (w: Int, h: Int)?) {

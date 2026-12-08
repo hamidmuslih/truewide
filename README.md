@@ -1,4 +1,4 @@
-# ultrawide-edid-fix
+# TrueWide
 
 Get the real native resolution on super-ultrawide monitors that macOS mistakes for a TV, on Apple Silicon Macs. No third-party app needed.
 
@@ -30,11 +30,11 @@ Nothing is written to the monitor. Unplugging the cable, restarting, or running 
 ## The app (recommended)
 
 ```bash
-git clone <this repo> && cd ultrawide-edid-fix
+git clone <this repo> && cd truewide
 make install-app
 ```
 
-This builds **Ultrawide Fix**, a menu bar app, and copies it to `/Applications`. Click its icon (three columns) in the menu bar:
+This builds **TrueWide**, a menu bar app, and copies it to `/Applications`. Click its icon (three columns) in the menu bar:
 
 - **Fix This Display** detects a monitor that reports TV formats or the wrong shape, builds the corrected EDID itself and applies it. No Python or Terminal needed.
 - **Resolution** and **Refresh Rate** list the modes System Settings hides.
@@ -44,8 +44,10 @@ This builds **Ultrawide Fix**, a menu bar app, and copies it to `/Applications`.
 
 **Split Screen** turns one monitor into 2 or 3 virtual displays shown side by side on it. Each one is a real display to macOS, with its own menu bar, Spaces and full-screen mode, and each can be shared on its own in a video call.
 
+- Layouts: two screens (equal, or one wide and one narrow) and three screens (equal, wide middle, narrow left, narrow right). On a 5120-wide panel, Wide Middle is 1280 + 2560 + 1280.
 - It needs the **Screen Recording** permission, because the app shows each virtual display by capturing it.
 - What you see is a live copy, so it lags a frame or two and runs at up to 120 fps. Protected video shows as black.
+- To share one screen in a video call, set **Default Screen to Share** in the Split Screen menu. When you choose to share your entire screen, the macOS picker covers the panes; TrueWide puts the pointer on that screen's Share button, and you click once. **Control-Option-Command-1/2/3** does the same for a specific screen.
 - Turn it off from the menu or with **Control-Option-Command-U**. Quitting the app also turns it off.
 - When it turns off, windows that were on the virtual displays move to the main display.
 
@@ -97,7 +99,7 @@ make uninstall
 
 This removes the LaunchAgent and the installed files, and clears the override.
 
-For the app: untick **Fix This Display**, quit it, and delete `/Applications/UltrawideFix.app`.
+For the app: untick **Fix This Display**, quit it, and delete `/Applications/TrueWide.app`.
 
 ## Caveats
 

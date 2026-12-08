@@ -1,8 +1,8 @@
 import AppKit
 import ScreenCaptureKit
 
-func uwLog(_ s: String) {
-    let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/UltrawideFix.log")
+func twLog(_ s: String) {
+    let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/TrueWide.log")
     let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(s)\n"
     if let h = try? FileHandle(forWritingTo: url) {
         h.seekToEndOfFile(); h.write(line.data(using: .utf8)!); try? h.close()
@@ -18,7 +18,7 @@ private final class Pane: NSObject, SCStreamOutput, SCStreamDelegate {
     var window: NSWindow?
     var stream: SCStream?
     private let layer = CALayer()
-    private let queue = DispatchQueue(label: "uwf.pane", qos: .userInteractive)
+    private let queue = DispatchQueue(label: "truewide.pane", qos: .userInteractive)
 
     init(display: CGVirtualDisplay, width: Int, height: Int) {
         self.display = display; self.width = width; self.height = height
@@ -72,7 +72,7 @@ private final class Pane: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        uwLog("split: capture stopped: \(error.localizedDescription)")
+        twLog("split: capture stopped: \(error.localizedDescription)")
     }
 
     func close() {
@@ -96,21 +96,48 @@ final class VirtualSplit {
     private var arranging = false
     private var lastArrange = Date.distantPast
     private var observer: NSObjectProtocol?
+    private var pickerTimer: Timer?
+    private var wallTimer: Timer?
+    private var pickerOpen = false
+    /// Returns the 1-based screen to aim at when the share picker opens (0 = none), given the screen count.
+    var defaultShareScreen: (Int) -> Int = { _ in 0 }
     private var pendingCheck: DispatchWorkItem?
     private var monitor: Any?
     private(set) var count = 0
     var isActive: Bool { count > 0 }
 
-    /// Even pixel widths that add up to the full width.
-    static func widths(total: Int, count: Int) -> [Int] {
-        let base = (total / count) & ~1
-        var w = [Int](repeating: base, count: count)
-        w[count / 2] += total - base * count
-        return w
+    /// A way to divide the monitor. Fractions are of the full width, left to right.
+    struct Layout: Equatable {
+        let id: Int
+        let title: String
+        let fractions: [Double]
+
+        static let all: [Layout] = [
+            Layout(id: 1, title: "2 Screens: Equal", fractions: [0.5, 0.5]),
+            Layout(id: 2, title: "2 Screens: Wide Left", fractions: [43.0 / 64, 21.0 / 64]),
+            Layout(id: 3, title: "2 Screens: Wide Right", fractions: [21.0 / 64, 43.0 / 64]),
+            Layout(id: 4, title: "3 Screens: Equal", fractions: [1.0 / 3, 1.0 / 3, 1.0 / 3]),
+            Layout(id: 5, title: "3 Screens: Wide Middle", fractions: [0.25, 0.5, 0.25]),
+            Layout(id: 6, title: "3 Screens: Narrow Left", fractions: [0.25, 0.375, 0.375]),
+            Layout(id: 7, title: "3 Screens: Narrow Right", fractions: [0.375, 0.375, 0.25]),
+        ]
+
+        /// Even pixel widths that add up to the full width; the widest screen takes the remainder.
+        func widths(total: Int) -> [Int] {
+            var w = fractions.map { Int(Double(total) * $0) & ~1 }
+            let widest = w.indices.max { w[$0] < w[$1] } ?? 0
+            let middle = w.count / 2
+            let target = w[middle] == w[widest] ? middle : widest
+            w[target] += total - w.reduce(0, +)
+            return w
+        }
     }
 
+    private(set) var layout: Layout?
+
     @MainActor
-    func start(count n: Int, on physical: CGDirectDisplayID, requireCapture: Bool = true) async throws {
+    func start(layout: Layout, on physical: CGDirectDisplayID, requireCapture: Bool = true) async throws {
+        let n = layout.fractions.count
         if isActive { stop() }
         if requireCapture && !CGPreflightScreenCaptureAccess() {
             CGRequestScreenCaptureAccess()
@@ -122,17 +149,17 @@ final class VirtualSplit {
         let mm = CGDisplayScreenSize(physical)
         let hz = max(60, Int((CGDisplayCopyDisplayMode(physical)?.refreshRate ?? 60).rounded()))
         let fps = min(hz, 120)
-        let widths = Self.widths(total: pw, count: n)
+        let widths = layout.widths(total: pw)
 
         for (i, w) in widths.enumerated() {
             let d = CGVirtualDisplayDescriptor()
             d.setDispatchQueue(DispatchQueue.main)
-            d.name = "Ultrawide Fix \(i + 1)"
+            d.name = "TrueWide \(i + 1)"
             d.maxPixelsWide = UInt32(w)
             d.maxPixelsHigh = UInt32(ph)
             d.sizeInMillimeters = CGSize(width: mm.width * CGFloat(w) / CGFloat(pw), height: mm.height)
             d.vendorID = 0x5546      // "UF"
-            d.productID = UInt32(0x1000 + n)
+            d.productID = UInt32(0x1000 + layout.id)   // each layout keeps its own arrangement in macOS
             d.serialNum = UInt32(i + 1)
             let v = CGVirtualDisplay(descriptor: d)
             let s = CGVirtualDisplaySettings()
@@ -143,6 +170,7 @@ final class VirtualSplit {
             panes.append(Pane(display: v, width: w, height: ph))
         }
         count = n
+        self.layout = layout
         try await Task.sleep(nanoseconds: 1_200_000_000)
 
         await arrange(at: bounds.origin)
@@ -158,6 +186,12 @@ final class VirtualSplit {
         let wall: (NSEvent) -> Void = { [weak self] _ in self?.keepPointerInRow() }
         monitor = NSEvent.addGlobalMonitorForEvents(matching: [.mouseMoved, .leftMouseDragged, .rightMouseDragged], handler: wall)
         keepPointerInRow()
+        // Mission Control and other system modes swallow mouse events, so the monitor above goes
+        // quiet and the pointer could slip onto the parked desktop (it then shows up at the
+        // opposite edge of the monitor). Polling the pointer position covers those modes.
+        let t = Timer(timeInterval: 1.0 / 120, repeats: true) { [weak self] _ in self?.keepPointerInRow() }
+        RunLoop.main.add(t, forMode: .common)
+        wallTimer = t
 
         if CGPreflightScreenCaptureAccess() {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
@@ -166,7 +200,8 @@ final class VirtualSplit {
                 try await p.startCapture(d, fps: fps)
             }
         }
-        uwLog("split: \(n) screens \(widths) x \(ph) @ \(fps) fps")
+        pickerTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.watchPicker() }
+        twLog("split: \(layout.title) \(widths) x \(ph) @ \(fps) fps")
     }
 
     private func physicalScreen() -> NSScreen? {
@@ -242,7 +277,7 @@ final class VirtualSplit {
         lastArrange = Date()
         // If macOS moved the monitor itself, that is where the row belongs now.
         let target = (cur == parked) ? slot : cur
-        uwLog("split: arrangement changed, moving row to \(Int(target.x)),\(Int(target.y))")
+        twLog("split: arrangement changed, moving row to \(Int(target.x)),\(Int(target.y))")
         await arrange(at: target)
     }
 
@@ -256,6 +291,30 @@ final class VirtualSplit {
         let y = park.midY < a.midY ? a.minY + 1 : a.maxY - 2
         CGWarpMouseCursorPosition(CGPoint(x: min(max(loc.x, a.minX + 1), b.maxX - 2), y: y))
         CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
+    /// The macOS share picker is open while Control Center shows its bars (window layer 499)
+    /// across the displays.
+    private func pickerIsOpen() -> Bool {
+        let wins = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
+        return wins.contains { w in
+            guard (w[kCGWindowLayer as String] as? Int) == 499,
+                  let pid = w[kCGWindowOwnerPID as String] as? pid_t,
+                  NSRunningApplication(processIdentifier: pid)?.bundleIdentifier == "com.apple.controlcenter",
+                  let bd = w[kCGWindowBounds as String] as? NSDictionary,
+                  let b = CGRect(dictionaryRepresentation: bd) else { return false }
+            return b.width >= 1000
+        }
+    }
+
+    private func watchPicker() {
+        let open = pickerIsOpen()
+        defer { pickerOpen = open }
+        guard open, !pickerOpen else { return }
+        let n = defaultShareScreen(panes.count)
+        guard n > 0 else { return }
+        // Give the picker a moment to finish appearing, then aim at that screen's Share button.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in self?.movePointer(toScreen: n) }
     }
 
     /// Moves the pointer onto virtual screen `n` (1-based), at the spot where the macOS share
@@ -273,9 +332,12 @@ final class VirtualSplit {
         if let m = monitor { NSEvent.removeMonitor(m); monitor = nil }
         if let o = observer { NotificationCenter.default.removeObserver(o); observer = nil }
         pendingCheck?.cancel()
+        pickerTimer?.invalidate(); pickerTimer = nil; pickerOpen = false
+        wallTimer?.invalidate(); wallTimer = nil
         panes.forEach { $0.close() }
         panes = []          // releasing the virtual displays removes them
         count = 0
+        layout = nil
         let id = physical, origin = slot
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
             var cfg: CGDisplayConfigRef?
@@ -283,6 +345,6 @@ final class VirtualSplit {
             CGConfigureDisplayOrigin(cfg, id, Int32(origin.x), Int32(origin.y))
             CGCompleteDisplayConfiguration(cfg, .forSession)
         }
-        uwLog("split: off")
+        twLog("split: off")
     }
 }
