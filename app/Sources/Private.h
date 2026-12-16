@@ -36,4 +36,10 @@ NS_ASSUME_NONNULL_BEGIN
 - (BOOL)applySettings:(CGVirtualDisplaySettings *)settings;
 @end
 
+// Private SkyLight calls for Spaces (the same ones yabai and Amethyst use): which Space each
+// display is showing, and whether it is a full-screen app's Space.
+typedef int CGSConnectionID;
+extern CGSConnectionID CGSMainConnectionID(void);
+extern CFArrayRef _Nullable CGSCopyManagedDisplaySpaces(CGSConnectionID cid) CF_RETURNS_RETAINED;
+
 NS_ASSUME_NONNULL_END

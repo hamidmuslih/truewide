@@ -141,6 +141,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             defer { splitStarting = false }
             do {
                 try await split.start(layout: layout, on: id, requireCapture: requireCapture)
+                // Asked once, when the user starts a split themselves (never on an automatic restore).
+                if !auto && !AXIsProcessTrusted() && !UserDefaults.standard.bool(forKey: "askedAccessibility") {
+                    UserDefaults.standard.set(true, forKey: "askedAccessibility")
+                    askForAccessibility()
+                }
             } catch VirtualSplit.SplitError.noPermission {
                 askForScreenRecording()
             } catch {
@@ -171,6 +176,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if a.runModal() == .alertFirstButtonReturn,
            let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
             NSWorkspace.shared.open(url)
+        }
+    }
+
+    /// While split, the monitor's own desktop is parked behind the split screens. Windows that open
+    /// there cannot be seen; moving them back onto the split takes the Accessibility permission.
+    private func askForAccessibility() {
+        let a = NSAlert()
+        a.messageText = "Allow Accessibility to rescue hidden windows"
+        a.informativeText = """
+        While the screen is split, macOS sometimes opens a window on the full monitor, which is hidden behind the split screens. With the Accessibility permission, TrueWide moves such windows onto the split right away. It only moves windows; it does not read or type anything.
+
+        1. Click Open Settings.
+        2. Switch TrueWide on under Accessibility.
+
+        Without it, the TrueWide menu tells you when a window is hidden, and turning the split off (⌃⌥⌘U) shows it.
+        """
+        a.addButton(withTitle: "Open Settings")
+        a.addButton(withTitle: "Later")
+        NSApp.activate(ignoringOtherApps: true)
+        if a.runModal() == .alertFirstButtonReturn {
+            // Adds TrueWide to the Accessibility list and shows the macOS prompt that opens it.
+            _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
         }
     }
 
@@ -394,6 +421,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     item.attributedTitle = MenuStyle.titled("Split Screen", value: "Experimental")
                 }
                 menu.addItem(item)
+                split.rescueWindows()
+                if split.hiddenWindows > 0 {
+                    let n = split.hiddenWindows
+                    let hidden = ClosureItem("\(n) window\(n == 1 ? "" : "s") hidden behind the split…") { [weak self] in self?.askForAccessibility() }
+                    hidden.icon("exclamationmark.triangle")
+                    hidden.toolTip = "Allow Accessibility so TrueWide can move it onto the split, or press ⌃⌥⌘U to turn the split off."
+                    menu.addItem(hidden)
+                }
             }
             menu.addItem(.separator())
         }

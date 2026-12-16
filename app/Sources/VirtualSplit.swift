@@ -103,6 +103,10 @@ final class VirtualSplit {
     /// Returns the 1-based screen to aim at when the share picker opens (0 = none), given the screen count.
     var defaultShareScreen: (Int) -> Int = { _ in 0 }
     private var pendingCheck: DispatchWorkItem?
+    private var rescueTimer: Timer?
+    /// Windows sitting on the parked desktop, where nobody can see them. Moved onto the split
+    /// screens when TrueWide has the Accessibility permission; only counted otherwise.
+    private(set) var hiddenWindows = 0
     private var monitor: Any?
     private(set) var count = 0
     var isActive: Bool { count > 0 }
@@ -216,6 +220,8 @@ final class VirtualSplit {
             }
         }
         pickerTimer = Timer.scheduledTimer(withTimeInterval: 0.3, repeats: true) { [weak self] _ in self?.watchPicker() }
+        rescueTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in self?.rescueWindows() }
+        rescueWindows()
         twLog("split: \(layout.title) \(widths) x \(ph) @ \(fps) fps")
     }
 
@@ -225,30 +231,99 @@ final class VirtualSplit {
         }
     }
 
-    /// Puts the virtual row at `slot` (the monitor's place in the arrangement) and parks the
-    /// monitor's own desktop above or below it, wherever no other display is in the way.
+    // MARK: Other displays around the row
+    //
+    // Where the user puts their other displays (the laptop screen, say) next to the split row is
+    // remembered per monitor, as an offset from the row's top-left corner. Every layout's row is
+    // the monitor's full width, so one arrangement serves them all. A reconnect brings back
+    // whatever macOS saved for "laptop + monitor", often the laptop below; the split puts the
+    // remembered arrangement back each time it starts.
+
+    private static let neighboursKey = "splitNeighbours"
+
+    /// A display's identity that survives reconnects, unlike its CGDirectDisplayID.
+    private static func identity(_ id: CGDirectDisplayID) -> String {
+        "\(CGDisplayVendorNumber(id))-\(CGDisplayModelNumber(id))-\(CGDisplaySerialNumber(id))"
+    }
+
+    private func onlineOthers() -> [CGDirectDisplayID] {
+        let mine = Set(panes.map { $0.display.displayID } + [physical])
+        var online = [CGDirectDisplayID](repeating: 0, count: 16); var c: UInt32 = 0
+        CGGetOnlineDisplayList(16, &online, &c)
+        // A display mirroring another has no place of its own in the arrangement.
+        return online.prefix(Int(c)).filter { !mine.contains($0) && CGDisplayMirrorsDisplay($0) == kCGNullDirectDisplay }
+    }
+
+    /// Saved offsets from the row's corner, by display identity, for this monitor.
+    private func savedNeighbours() -> [String: CGPoint] {
+        let all = UserDefaults.standard.dictionary(forKey: Self.neighboursKey) as? [String: [String: [Double]]] ?? [:]
+        return (all[Self.identity(physical)] ?? [:]).compactMapValues { $0.count == 2 ? CGPoint(x: $0[0], y: $0[1]) : nil }
+    }
+
+    /// Records where the other displays sit relative to the row's corner at `row`, if that changed.
+    private func rememberNeighbours(row: CGPoint) {
+        var mine = savedNeighbours()
+        var changed = false
+        for id in onlineOthers() {
+            let o = CGDisplayBounds(id).origin
+            let off = CGPoint(x: o.x - row.x, y: o.y - row.y)
+            let key = Self.identity(id)
+            if mine[key] != off { mine[key] = off; changed = true }
+        }
+        guard changed else { return }
+        let d = UserDefaults.standard
+        var all = d.dictionary(forKey: Self.neighboursKey) as? [String: [String: [Double]]] ?? [:]
+        all[Self.identity(physical)] = mine.mapValues { [Double($0.x), Double($0.y)] }
+        d.set(all, forKey: Self.neighboursKey)
+        twLog("split: remembered the other displays: " + mine.map { "\($0.key) at \(Int($0.value.x)),\(Int($0.value.y))" }.sorted().joined(separator: "; "))
+    }
+
+    /// Puts the virtual row at `slot` (the monitor's place in the arrangement), the other displays
+    /// where the user last put them next to the row, and parks the monitor's own desktop above or
+    /// below the row, wherever no other display is in the way.
     @MainActor
     private func arrange(at slot: CGPoint) async {
         guard let first = panes.first else { return }
         arranging = true
         defer { arranging = false }
         let size = CGDisplayBounds(physical).size
-        let mine = Set(panes.map { $0.display.displayID } + [physical])
-        var online = [CGDirectDisplayID](repeating: 0, count: 16); var c: UInt32 = 0
-        CGGetOnlineDisplayList(16, &online, &c)
-        let others = online.prefix(Int(c)).filter { !mine.contains($0) }.map { CGDisplayBounds($0) }
+        let rowWidth = CGFloat(panes.reduce(0) { $0 + $1.width })
+        let row = CGRect(x: slot.x, y: slot.y, width: rowWidth, height: CGFloat(first.height))
+
+        // Other displays: at their remembered offset from the row, else where they are.
+        let saved = savedNeighbours()
+        var origins: [CGDirectDisplayID: CGPoint] = [:]
+        var others: [CGRect] = []
+        for id in onlineOthers() {
+            var b = CGDisplayBounds(id)
+            if let off = saved[Self.identity(id)] {
+                let want = CGRect(origin: CGPoint(x: slot.x + off.x, y: slot.y + off.y), size: b.size)
+                if !want.intersects(row) { b = want }
+            }
+            origins[id] = b.origin
+            others.append(b)
+        }
+
         let above = CGRect(x: slot.x, y: slot.y - size.height, width: size.width, height: size.height)
         let below = CGRect(x: slot.x, y: slot.y + CGFloat(first.height), width: size.width, height: size.height)
         let park = others.contains { $0.intersects(above) } && !others.contains { $0.intersects(below) } ? below : above
 
+        var x = slot.x
+        for p in panes {
+            origins[p.display.displayID] = CGPoint(x: x, y: slot.y)
+            x += CGFloat(p.width)
+        }
+        origins[physical] = park.origin
+
+        // macOS keeps the main display at 0,0, so shift the whole arrangement to match.
+        let main = CGMainDisplayID()
+        let shift = origins[main].map { CGPoint(x: -$0.x, y: -$0.y) } ?? .zero
+
         var cfg: CGDisplayConfigRef?
         CGBeginDisplayConfiguration(&cfg)
-        var x = Int32(slot.x)
-        for p in panes {
-            CGConfigureDisplayOrigin(cfg, p.display.displayID, x, Int32(slot.y))
-            x += Int32(p.width)
+        for (id, o) in origins {
+            CGConfigureDisplayOrigin(cfg, id, Int32(o.x + shift.x), Int32(o.y + shift.y))
         }
-        CGConfigureDisplayOrigin(cfg, physical, Int32(park.minX), Int32(park.minY))
         CGCompleteDisplayConfiguration(cfg, .forSession)
         try? await Task.sleep(nanoseconds: 1_200_000_000)
 
@@ -287,12 +362,14 @@ final class VirtualSplit {
         if contiguous && cur.x - row.x == parked.x - slot.x && cur.y - row.y == parked.y - slot.y {
             slot = row; parked = cur          // same layout, possibly shifted as a whole
             layoutPanes()
+            rememberNeighbours(row: row)      // the user may have moved another display
             return
         }
         guard Date().timeIntervalSince(lastArrange) > 3 else { return }
         lastArrange = Date()
         // If macOS moved the monitor itself, that is where the row belongs now.
         let target = (cur == parked) ? slot : cur
+        rememberNeighbours(row: target)
         twLog("split: arrangement changed, moving row to \(Int(target.x)),\(Int(target.y))")
         await arrange(at: target)
     }
@@ -307,6 +384,106 @@ final class VirtualSplit {
         let y = park.midY < a.midY ? a.minY + 1 : a.maxY - 2
         CGWarpMouseCursorPosition(CGPoint(x: min(max(loc.x, a.minX + 1), b.maxX - 2), y: y))
         CGAssociateMouseAndMouseCursorPosition(1)
+    }
+
+    // MARK: Windows on the parked desktop
+    //
+    // macOS treats the parked desktop as an ordinary display, so windows can open there (an app
+    // reopening where it last was, say), behind the panes where nobody can see them. Moving
+    // another app's window takes the Accessibility permission.
+
+    /// Moves every window on the parked desktop onto the nearest split screen.
+    func rescueWindows() {
+        guard isActive, !arranging, !panes.isEmpty else { return }
+        let park = CGDisplayBounds(physical)
+        guard park.origin == parked else { return }      // mid-change: look again next time
+        let me = getpid()
+        let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        var pids = Set<pid_t>()
+        var count = 0
+        for w in list {
+            guard (w[kCGWindowLayer as String] as? Int) == 0,
+                  (w[kCGWindowAlpha as String] as? Double ?? 1) > 0,
+                  let pid = w[kCGWindowOwnerPID as String] as? pid_t, pid != me,
+                  let bd = w[kCGWindowBounds as String] as? NSDictionary,
+                  let b = CGRect(dictionaryRepresentation: bd), b.width >= 50, b.height >= 50,
+                  park.contains(CGPoint(x: b.midX, y: b.midY)) else { continue }
+            pids.insert(pid)
+            count += 1
+        }
+        let trusted = AXIsProcessTrusted()
+        hiddenWindows = trusted ? 0 : count
+        guard count > 0, trusted else { return }
+        for pid in pids { rescue(pid: pid, from: park) }
+    }
+
+    private func rescue(pid: pid_t, from park: CGRect) {
+        let app = AXUIElementCreateApplication(pid)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement] else { return }
+        let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "pid \(pid)"
+        for w in windows {
+            guard !Self.bool(w, kAXMinimizedAttribute), !Self.bool(w, "AXFullScreen"),
+                  let f = Self.frame(of: w), park.contains(CGPoint(x: f.midX, y: f.midY)) else { continue }
+            // The split screen whose span is nearest the window's centre, preferring one that shows
+            // its desktop: on one showing a full-screen app the window would land behind that app.
+            let all = panes.map { $0.display.displayID }
+            let full = Self.showingFullScreen()
+            let open = all.filter { !full.contains($0) }
+            let screens = (open.isEmpty ? all : open).map { CGDisplayBounds($0) }
+            let gap = { (r: CGRect) in r.contains(CGPoint(x: f.midX, y: r.midY)) ? 0 : min(abs(r.minX - f.midX), abs(r.maxX - f.midX)) }
+            guard let t = screens.min(by: { gap($0) < gap($1) }) else { continue }
+            let top = t.minY + Self.menuBarHeight
+            var size = CGSize(width: min(f.width, t.width), height: min(f.height, t.maxY - top))
+            var origin = CGPoint(x: min(max(f.minX, t.minX), t.maxX - size.width), y: top)
+            if size != f.size, let v = AXValueCreate(.cgSize, &size) {
+                AXUIElementSetAttributeValue(w, kAXSizeAttribute as CFString, v)
+            }
+            if let v = AXValueCreate(.cgPoint, &origin) {
+                AXUIElementSetAttributeValue(w, kAXPositionAttribute as CFString, v)
+            }
+            let n = (panes.firstIndex { CGDisplayBounds($0.display.displayID) == t } ?? 0) + 1
+            twLog("split: moved a \(name) window off the hidden full monitor onto split screen \(n)")
+        }
+    }
+
+    /// Displays whose current Space belongs to a full-screen app (Space type 4).
+    private static func showingFullScreen() -> Set<CGDirectDisplayID> {
+        guard let list = CGSCopyManagedDisplaySpaces(CGSMainConnectionID()) as? [[String: Any]] else { return [] }
+        var uuids = Set<String>()
+        for d in list {
+            guard let uuid = d["Display Identifier"] as? String,
+                  let cur = d["Current Space"] as? [String: Any], (cur["type"] as? Int) == 4 else { continue }
+            uuids.insert(uuid)
+        }
+        var online = [CGDirectDisplayID](repeating: 0, count: 16); var c: UInt32 = 0
+        CGGetOnlineDisplayList(16, &online, &c)
+        return Set(online.prefix(Int(c)).filter { id in
+            guard let u = CGDisplayCreateUUIDFromDisplayID(id)?.takeRetainedValue(),
+                  let s = CFUUIDCreateString(nil, u) as String? else { return false }
+            return uuids.contains(s)
+        })
+    }
+
+    private static var menuBarHeight: CGFloat {
+        NSScreen.screens.first.map { $0.frame.maxY - $0.visibleFrame.maxY } ?? 25
+    }
+
+    private static func bool(_ e: AXUIElement, _ attr: String) -> Bool {
+        var v: CFTypeRef?
+        return AXUIElementCopyAttributeValue(e, attr as CFString, &v) == .success && (v as? Bool) == true
+    }
+
+    private static func frame(of e: AXUIElement) -> CGRect? {
+        var p: CFTypeRef?, s: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(e, kAXPositionAttribute as CFString, &p) == .success,
+              AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &s) == .success,
+              let pv = p, let sv = s else { return nil }
+        var origin = CGPoint.zero, size = CGSize.zero
+        AXValueGetValue(pv as! AXValue, .cgPoint, &origin)
+        AXValueGetValue(sv as! AXValue, .cgSize, &size)
+        return CGRect(origin: origin, size: size)
     }
 
     /// The macOS share picker is open while Control Center shows its bars (window layer 499)
@@ -372,6 +549,7 @@ final class VirtualSplit {
         pendingCheck?.cancel()
         pickerTimer?.invalidate(); pickerTimer = nil; pickerOpen = false
         wallTimer?.invalidate(); wallTimer = nil
+        rescueTimer?.invalidate(); rescueTimer = nil; hiddenWindows = 0
         panes.forEach { $0.window?.orderOut(nil) }   // off screen first, whatever happens next
         panes.forEach { $0.close() }
         panes = []          // releasing the virtual displays removes them

@@ -117,10 +117,12 @@ Pick a layout from the menu:
 Good to know:
 
 - It needs the **Screen Recording** permission, because TrueWide shows each virtual display by capturing it. Nothing is recorded or sent anywhere.
+- While split, the monitor's own full-width desktop is parked behind the split screens (you see it at the top in System Settings → Displays → Arrange). If a window opens there, TrueWide moves it onto a split screen that is not showing a full-screen app. Moving another app's window needs the **Accessibility** permission, asked once when you first start a split. Without it, the menu shows "1 window hidden behind the split", and ⌃⌥⌘U brings the window back into view.
 - You see a live copy, so it lags a frame or two and runs at up to 120 fps. Protected video shows as black.
 - When the split turns off, windows on the virtual displays move to the main display.
 - The split turns itself off before sleep, and whenever the monitor is unplugged or reconfigured.
 - **Restore After Reconnect** (on by default) brings the same layout back once the monitor is plugged in again or the Mac wakes. Turning the split off yourself keeps it off.
+- **Remembers where your other screens go.** Drag your laptop (or another display) next to the split screens in System Settings → Displays, and every split on that monitor puts it back there, including after a reconnect. Saved per monitor, and shared by all layouts.
 
 ### Sharing one screen in a video call
 
